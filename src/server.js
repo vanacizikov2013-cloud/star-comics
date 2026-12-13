@@ -1,0 +1,121 @@
+// HTTP API для мини-аппа. Вся логика — на сервере.
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const crypto = require('crypto');
+const D = require('./db');
+const G = require('./games');
+const G2 = require('./games2');
+const { verifyInitData, createStarsInvoiceLink } = require('./telegram');
+
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const app = express();
+app.use(express.json({ limit: '64kb' }));
+app.use(cors({
+  origin: (process.env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim()),
+  allowedHeaders: ['Content-Type', 'X-Init-Data', 'ngrok-skip-browser-warning'],
+}));
+
+// авторизация через Telegram initData (подпись проверяется HMAC с токеном бота)
+function auth(req, res, next) {
+  try {
+    const tgUser = verifyInitData(req.get('X-Init-Data') || '', BOT_TOKEN);
+    const user = D.upsertUser(tgUser);
+    if (user.banned) return res.status(403).json({ detail: 'Аккаунт заблокирован' });
+    req.tgId = user.tg_id;
+    next();
+  } catch (e) {
+    res.status(401).json({ detail: e.message });
+  }
+}
+
+// обёртка: ошибки бизнес-логики отдаём как 400 с понятным текстом
+const h = (fn) => async (req, res) => {
+  try {
+    res.json(await fn(req));
+  } catch (e) {
+    res.status(400).json({ detail: e.message || 'Ошибка' });
+  }
+};
+
+app.get('/health', (req, res) => res.json({ ok: true }));
+
+app.get('/api/me', auth, h((req) => {
+  const u = D.getUser(req.tgId);
+  return {
+    id: u.tg_id,
+    name: u.first_name,
+    balance: u.balance,
+    title: u.title,
+    skins: u.skins,
+    depositBonusPct: u.deposit_bonus,
+    inventory: D.listInventory(req.tgId),
+    minWithdraw: D.getMinWithdraw(),
+    rtp: Object.fromEntries(D.GAMES_WITH_RTP.map((g) => [g, D.getRtp(g)])),
+  };
+}));
+
+app.post('/api/deposit/invoice', auth, h(async (req) => {
+  const amount = Math.floor(Number(req.body.amount));
+  if (!(amount >= 1 && amount <= 100000)) throw new Error('Сумма от 1 до 100000 ★');
+  const payload = D.createDeposit(req.tgId, amount);
+  const url = await createStarsInvoiceLink(BOT_TOKEN, { title: 'Пополнение баланса', description: `${amount} ★`, payload, amount });
+  return { url };
+}));
+
+app.post('/api/withdraw', auth, h((req) => ({
+  balance: D.requestStarsWithdraw(req.tgId, req.body.amount),
+})));
+
+app.post('/api/nft/sell', auth, h((req) => ({ price: D.sellNft(req.tgId, req.body.uid), balance: D.getBalance(req.tgId) })));
+app.post('/api/nft/withdraw', auth, h((req) => { D.requestNftWithdraw(req.tgId, req.body.uid); return { ok: true }; }));
+
+app.post('/api/promo', auth, h((req) => ({ message: D.redeemPromo(req.tgId, req.body.code), balance: D.getBalance(req.tgId) })));
+
+app.get('/api/cases', auth, h(() => ({
+  cases: D.listCases().map((c) => ({
+    id: c.id, name: c.name, price: c.price, img: c.img,
+    // шансы показываем (как в старом интерфейсе), серверные выпадения ими же и считаются
+    items: c.items.map((i) => (i.type === 'stars'
+      ? { type: 'stars', amount: i.amount, weight: i.weight }
+      : { type: 'nft', nftId: i.nftId, weight: i.weight, name: (D.nftById(i.nftId) || {}).name, img: (D.nftById(i.nftId) || {}).img })),
+  })),
+})));
+app.post('/api/case/open', auth, h((req) => G.openCase(req.tgId, req.body.caseId)));
+
+app.get('/api/mines/active', auth, h((req) => ({ game: G.minesActive(req.tgId) })));
+app.post('/api/mines/start', auth, h((req) => G.minesStart(req.tgId, req.body.bet, req.body.count)));
+app.post('/api/mines/reveal', auth, h((req) => G.minesReveal(req.tgId, req.body.gameId, req.body.cell)));
+app.post('/api/mines/cashout', auth, h((req) => G.minesCashout(req.tgId, req.body.gameId)));
+
+app.get('/api/rocket/state', auth, h((req) => G.rocketState(req.tgId)));
+app.post('/api/rocket/bet', auth, h((req) => G.rocketBet(req.tgId, D.getUser(req.tgId).first_name || 'Игрок', { bet: req.body.bet, nftUid: req.body.nftUid })));
+app.post('/api/rocket/cashout', auth, h((req) => G.rocketCashout(req.tgId)));
+
+app.get('/api/advent', auth, h((req) => G.adventState(req.tgId)));
+// ---- остальные игры ----
+app.post('/api/coin/play', auth, h((req) => G2.coinPlay(req.tgId, req.body.bet, req.body.side)));
+app.post('/api/upgrade/play', auth, h((req) => G2.upgradePlay(req.tgId, req.body)));
+app.post('/api/wheel/play', auth, h((req) => G2.wheelPlay(req.tgId, req.body.bet)));
+app.post('/api/penalty/play', auth, h((req) => G2.penaltyPlay(req.tgId, req.body.bet, req.body.zone)));
+app.post('/api/pvp/play', auth, h((req) => G2.pvpPlay(req.tgId, req.body.bet)));
+app.get('/api/eggs/active', auth, h((req) => ({ game: G2.eggsActive(req.tgId) })));
+app.post('/api/eggs/start', auth, h((req) => G2.eggsStart(req.tgId, req.body.bet)));
+app.post('/api/eggs/pick', auth, h((req) => G2.eggsPick(req.tgId, req.body.gameId, req.body.col)));
+app.post('/api/eggs/cashout', auth, h((req) => G2.eggsCashout(req.tgId, req.body.gameId)));
+app.get('/api/chicken/active', auth, h((req) => ({ game: G2.chickenActive(req.tgId) })));
+app.post('/api/chicken/start', auth, h((req) => G2.chickenStart(req.tgId, req.body.bet, req.body.shield)));
+app.post('/api/chicken/hop', auth, h((req) => G2.chickenHop(req.tgId, req.body.gameId)));
+app.post('/api/chicken/cashout', auth, h((req) => G2.chickenCashout(req.tgId, req.body.gameId)));
+
+app.post('/api/advent/open', auth, h((req) => G.openAdvent(req.tgId, req.body.day)));
+
+// ---- платежи: бот вызывает после successful_payment (см. telegram.js) ----
+module.exports = { app };
+
+if (require.main === module) {
+  if (!BOT_TOKEN) throw new Error('Не задан BOT_TOKEN');
+  G.start();
+  const port = process.env.PORT || 3000;
+  app.listen(port, () => console.log('API on', port));
+}
