@@ -7,9 +7,11 @@ const D = require('./db');
 const G = require('./games');
 const G2 = require('./games2');
 const { verifyInitData, createStarsInvoiceLink } = require('./telegram');
+const { createBot } = require('./bot');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const app = express();
+app.set('trust proxy', true);
 app.use(express.json({ limit: '64kb' }));
 app.use(cors({
   origin: (process.env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim()),
@@ -39,6 +41,24 @@ const h = (fn) => async (req, res) => {
 };
 
 app.get('/health', (req, res) => res.json({ ok: true }));
+
+const imgCache = new Map();
+app.get('/api/img/:id', async (req, res) => {
+  try {
+    if (!/^[\w-]{10,200}$/.test(req.params.id)) return res.sendStatus(400);
+    let entry = imgCache.get(req.params.id);
+    if (!entry) {
+      const f = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${req.params.id}`).then((r) => r.json());
+      if (!f.ok) return res.sendStatus(404);
+      const file = await fetch(`https://api.telegram.org/file/bot${BOT_TOKEN}/${f.result.file_path}`);
+      entry = { type: file.headers.get('content-type') || 'image/jpeg', buf: Buffer.from(await file.arrayBuffer()) };
+      imgCache.set(req.params.id, entry);
+    }
+    res.set('Content-Type', entry.type).set('Cache-Control', 'public, max-age=86400').send(entry.buf);
+  } catch (e) {
+    res.sendStatus(502);
+  }
+});
 
 app.get('/api/me', auth, h((req) => {
   const u = D.getUser(req.tgId);
@@ -74,7 +94,8 @@ app.post('/api/promo', auth, h((req) => ({ message: D.redeemPromo(req.tgId, req.
 
 app.get('/api/cases', auth, h(() => ({
   cases: D.listCases().map((c) => ({
-    id: c.id, name: c.name, price: c.price, img: c.img,
+    id: c.id, name: c.name, price: c.price,
+    img: c.img ? `${req.protocol}://${req.get('host')}/api/img/${c.img}` : null,
     // шансы показываем (как в старом интерфейсе), серверные выпадения ими же и считаются
     items: c.items.map((i) => (i.type === 'stars'
       ? { type: 'stars', amount: i.amount, weight: i.weight }
@@ -118,4 +139,10 @@ if (require.main === module) {
   G.start();
   const port = process.env.PORT || 3000;
   app.listen(port, () => console.log('API on', port));
+  const bot = createBot({
+    token: BOT_TOKEN,
+    adminId: Number(process.env.ADMIN_ID || 8440115662),
+    webAppUrl: process.env.WEBAPP_URL || 'https://comix-gift.netlify.app',
+  });
+  bot.start();
 }

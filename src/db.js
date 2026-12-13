@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS advent (
   tg_id INTEGER, day INTEGER, reward TEXT, opened_at INTEGER,
   PRIMARY KEY (tg_id, day)
 );
+CREATE TABLE IF NOT EXISTS music (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS crash_rounds (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   crash_point REAL NOT NULL,
@@ -341,4 +347,8 @@ module.exports = {
   listCases, getCase, createCase,
   redeemPromo, createPromo,
   lastAdventOpen, adventOpened,
+  addMusic: (title, fileId) => db.prepare('INSERT INTO music (title, file_id, created_at) VALUES (?, ?, ?)').run(title, fileId, now()),
+  allUserIds: () => db.prepare('SELECT tg_id FROM users WHERE banned = 0').all().map((r) => r.tg_id),
+  getWithdrawal: (id) => db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(id),
+  getDeposit: (payload) => db.prepare('SELECT * FROM deposits WHERE payload = ?').get(payload),
 };
