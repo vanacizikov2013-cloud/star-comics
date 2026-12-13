@@ -286,7 +286,8 @@ function rollAdventReward() {
   if (r < 50) return { type: 'stars', amount: 5 + rnd(6) };            // 5-10 ★
   if (r < 70) return { type: 'mickey', skin: MICKEY_POOL[rnd(MICKEY_POOL.length)] };
   if (r < 90) return { type: 'deposit_bonus', pct: [10, 15, 20][rnd(3)] };
-  return { type: 'title', title: TITLES[rnd(TITLES.length)] };
+  // титулы больше не выпадают: они открываются только за достижения
+  return { type: 'stars', amount: 20 };
 }
 
 function openAdvent(tgId, day) {

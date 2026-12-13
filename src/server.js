@@ -9,6 +9,9 @@ const G2 = require('./games2');
 const { verifyInitData, createStarsInvoiceLink } = require('./telegram');
 const { createBot } = require('./bot');
 const { isSubscribed } = require('./tasks_check');
+const EX = require('./extras');
+const PV = require('./pvp');
+const GM3 = require('./games3');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const app = express();
@@ -25,7 +28,10 @@ function auth(req, res, next) {
     const tgUser = verifyInitData(req.get('X-Init-Data') || '', BOT_TOKEN);
     const user = D.upsertUser(tgUser);
     if (user.banned) return res.status(403).json({ detail: 'Аккаунт заблокирован' });
+    // аватарка из Telegram (приходит в данных входа, если пользователь её поставил)
+    if (tgUser.photo_url) D.db.prepare('UPDATE users SET avatar = ? WHERE tg_id = ?').run(tgUser.photo_url, user.tg_id);
     req.tgId = user.tg_id;
+    if (req.method === 'POST' && !EX.rateOk(req.tgId)) return res.status(429).json({ detail: 'Слишком часто, подожди секунду' });
     next();
   } catch (e) {
     res.status(401).json({ detail: e.message });
@@ -75,10 +81,14 @@ app.get('/api/music/:id', async (req, res) => {
       const f = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${t.file_id}`).then((r) => r.json());
       if (!f.ok) return res.sendStatus(404);
       const file = await fetch(`https://api.telegram.org/file/bot${BOT_TOKEN}/${f.result.file_path}`);
-      entry = { type: file.headers.get('content-type') || 'audio/mpeg', buf: Buffer.from(await file.arrayBuffer()) };
+      // Telegram отдаёт application/octet-stream, браузер такое не проигрывает: берём тип по расширению
+      const ext = (f.result.file_path.split('.').pop() || '').toLowerCase();
+      const TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm' };
+      entry = { type: TYPES[ext] || 'audio/mpeg', buf: Buffer.from(await file.arrayBuffer()) };
       musicCache.set(id, entry);
     }
-    res.set('Content-Type', entry.type).set('Cache-Control', 'public, max-age=86400').send(entry.buf);
+    // публичный файл: разрешаем чтение из других источников, иначе звук через анализатор глушится
+    res.set('Access-Control-Allow-Origin', '*').set('Content-Type', entry.type).set('Cache-Control', 'public, max-age=86400').send(entry.buf);
   } catch (e) {
     res.sendStatus(502);
   }
@@ -99,7 +109,17 @@ app.post('/api/task/claim', auth, h(async (req) => {
   return { ok: true, reward, balance: D.getBalance(req.tgId) };
 }));
 
+// профиль, титулы, достижения и таблица лидеров
+app.get('/api/profile', auth, h((req) => EX.profile(req.tgId)));
+app.post('/api/title', auth, h((req) => ({ title: EX.setTitle(req.tgId, String(req.body.title || '')) })));
+app.get('/api/leaderboard', auth, h((req) => ({
+  period: req.query.period === 'all' ? 'all' : 'week',
+  rows: EX.leaderboard(req.query.period === 'all' ? 'all' : 'week', 20),
+  me: req.tgId,
+})));
+
 app.get('/api/me', auth, h((req) => {
+  EX.checkAchievements(req.tgId);
   const u = D.getUser(req.tgId);
   return {
     id: u.tg_id,
@@ -135,7 +155,7 @@ app.post('/api/nft/withdraw', auth, h((req) => { D.requestNftWithdraw(req.tgId, 
 
 app.post('/api/promo', auth, h((req) => ({ message: D.redeemPromo(req.tgId, req.body.code), balance: D.getBalance(req.tgId) })));
 
-app.get('/api/cases', auth, h(() => ({
+app.get('/api/cases', auth, h((req) => ({
   cases: D.listCases().map((c) => ({
     id: c.id, name: c.name, price: c.price,
     img: c.img ? `${req.protocol}://${req.get('host')}/api/img/${c.img}` : null,
@@ -146,6 +166,14 @@ app.get('/api/cases', auth, h(() => ({
   })),
 })));
 app.post('/api/case/open', auth, h((req) => G.openCase(req.tgId, req.body.caseId)));
+
+// арена: живые игроки
+app.post('/api/pvp/join', auth, h((req) => PV.join(req.tgId, req.body.bet)));
+app.get('/api/pvp/state', auth, h((req) => PV.state(req.tgId)));
+app.post('/api/pvp/cancel', auth, h((req) => PV.cancel(req.tgId)));
+app.post('/api/scratch/buy', auth, h((req) => GM3.scratchBuy(req.tgId, req.body.bet)));
+app.post('/api/poker/play', auth, h((req) => GM3.pokerPlay(req.tgId, req.body.bet)));
+app.post('/api/trade/play', auth, h((req) => GM3.tradePlay(req.tgId, req.body.bet, req.body.dir)));
 
 app.get('/api/mines/active', auth, h((req) => ({ game: G.minesActive(req.tgId) })));
 app.post('/api/mines/start', auth, h((req) => G.minesStart(req.tgId, req.body.bet, req.body.count)));

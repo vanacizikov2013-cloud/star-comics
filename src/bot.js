@@ -2,6 +2,7 @@
 // Работает long polling, поэтому отдельный сервер и вебхук не нужны.
 const crypto = require('crypto');
 const D = require('./db');
+const AX = require('./admin_ext');
 
 const SKINS = ['classic', 'cyber', 'sakura', 'ice', 'cosmos', 'berry'];
 const GAMES = ['upgrade', 'mines', 'coin', 'eggs', 'rocket', 'pvp', 'wheel', 'chicken', 'penalty', 'case', 'advent'];
@@ -48,12 +49,16 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
   };
   const send = (chatId, text, extra = {}) => api('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...extra });
   const dialogs = new Map(); // adminId -> { step, data }
+  const EX = require('./extras');
+  const plain = (s) => String(s || '').replace(/[<>&]/g, '');
 
   const isAdmin = (uid) => Number(uid) === Number(adminId);
   const mainKb = () => ({
     inline_keyboard: [
       [{ text: '🎮 Играть', web_app: { url: webAppUrl } }],
       [{ text: '💰 Пополнить', web_app: { url: webAppUrl } }],
+      [{ text: '👤 Профиль', web_app: { url: webAppUrl } }, { text: '🎯 Задания', web_app: { url: webAppUrl } }],
+      [{ text: '🔗 Рефералы', callback_data: 'nav:ref' }, { text: '🏆 Топ недели', callback_data: 'nav:top' }],
       [{ text: 'ℹ️ Правила', callback_data: 'rules' }],
     ],
   });
@@ -62,7 +67,11 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       [{ text: '🎟 Промокод', callback_data: 'adm:promo' }, { text: '📦 Кейс', callback_data: 'adm:case' }],
       [{ text: '🎵 Музыка', callback_data: 'adm:music' }, { text: '📤 Заявки на вывод', callback_data: 'adm:wd' }],
       [{ text: '📣 Рассылка', callback_data: 'adm:mail' }, { text: '⚙️ RTP игр', callback_data: 'adm:rtp' }],
-      [{ text: '🎯 Задание', callback_data: 'adm:task' }],
+      [{ text: '🎯 Задание', callback_data: 'adm:task' }, { text: '🎁 Раздача', callback_data: 'adm:gv' }],
+      [{ text: '🏆 Призы топа', callback_data: 'adm:lbp' }, { text: '💸 Выплатить топ-3', callback_data: 'adm:lbpay' }],
+      [{ text: '🧸 Добавить подарок', callback_data: 'adm:gift' }, { text: '🧸 Список подарков', callback_data: 'adm:giftlist' }],
+      [{ text: '📦 Кейсы: вкл/выкл', callback_data: 'adm:caselist' }, { text: '🎟 Промокоды: список', callback_data: 'adm:promolist' }],
+      [{ text: '📊 Статистика', callback_data: 'adm:stats' }, { text: '👤 Игрок', callback_data: 'adm:user' }],
     ],
   });
   const cancelKb = () => ({ inline_keyboard: [[{ text: '✖ Отмена', callback_data: 'adm:cancel' }]] });
@@ -94,6 +103,43 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
     const text = (msg.text || '').trim();
     const d = st.data;
     switch (st.step) {
+      case 'gift_name':
+        if (!text || text.length > 40) return send(chatId, 'Название до 40 символов.', { reply_markup: cancelKb() });
+        d.name = text; st.step = 'gift_price';
+        return send(chatId, 'Цена подарка в ★ (например 150):', { reply_markup: cancelKb() });
+      case 'gift_price': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 1 && n <= 100000)) return send(chatId, 'Введи число от 1 до 100000.', { reply_markup: cancelKb() });
+        d.price = n; st.step = 'gift_photo';
+        return send(chatId, 'Пришли фото подарка (или напиши «-» без фото):', { reply_markup: cancelKb() });
+      }
+      case 'gift_photo': {
+        if (msg.photo && msg.photo.length) d.photo = msg.photo[msg.photo.length - 1].file_id;
+        else if (text !== '-') return send(chatId, 'Пришли фото или «-».', { reply_markup: cancelKb() });
+        const id = AX.addGift({ name: d.name, price: d.price, photoFileId: d.photo || null });
+        dialogs.delete(chatId);
+        return send(chatId, `✅ Подарок «${d.name}» (${d.price} ★) добавлен, id ${id}. Он попадает в бонусы кейсов и в NFT-выигрыши.`, { reply_markup: adminKb() });
+      }
+      case 'usr_id': {
+        const id = Math.floor(parseNumber(text));
+        const info = AX.userInfo(id);
+        if (!info) { dialogs.delete(chatId); return send(chatId, 'Такого игрока нет.', { reply_markup: adminKb() }); }
+        dialogs.delete(chatId);
+        return showUser(chatId, id);
+      }
+      case 'usr_amount': {
+        const n = Math.floor(parseNumber(text));
+        if (!Number.isFinite(n) || n === 0) return send(chatId, 'Введи число ★ (минус — списать).', { reply_markup: cancelKb() });
+        const uid = d.uid;
+        dialogs.delete(chatId);
+        try {
+          const bal = AX.adjustStars(uid, n, 'manual');
+          await send(uid, n > 0 ? `🎁 Администратор начислил тебе ${n} ★.` : `Администратор списал ${-n} ★.`).catch(() => { });
+          return send(chatId, `✅ Готово. Баланс игрока: ${bal} ★`, { reply_markup: adminKb() });
+        } catch (e) {
+          return send(chatId, `Не получилось: ${e.message}`, { reply_markup: adminKb() });
+        }
+      }
       case 'promo_code':
         if (!/^[A-Za-z0-9_-]{3,32}$/.test(text)) return send(chatId, 'Код: 3–32 символа, латиница и цифры.', { reply_markup: cancelKb() });
         d.code = text.toUpperCase();
@@ -169,6 +215,36 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
             [{ text: '✖ Отмена', callback_data: 'adm:cancel' }],
           ] } });
       }
+      case 'gv_amount': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 1 && n <= 1000)) return send(chatId, 'От 1 до 1000 ★.', { reply_markup: cancelKb() });
+        d.amount = n; st.step = 'gv_winners';
+        return send(chatId, 'Сколько человек может забрать (1–500)?', { reply_markup: cancelKb() });
+      }
+      case 'gv_winners': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 1 && n <= 500)) return send(chatId, 'От 1 до 500.', { reply_markup: cancelKb() });
+        d.winners = n; st.step = 'gv_text';
+        return send(chatId, 'Текст раздачи (его получат все пользователи):', { reply_markup: cancelKb() });
+      }
+      case 'gv_text': {
+        dialogs.delete(chatId);
+        const gid = EX.createGiveaway(d.amount, d.winners);
+        const body = `${text}\n\n🎁 Раздача: первые ${d.winners} заберут по ${d.amount} ★`;
+        const kb = { inline_keyboard: [[{ text: '🎁 Забрать', callback_data: `gv:${gid}` }]] };
+        let sent = 0;
+        for (const uid of D.allUserIds()) {
+          try { await send(uid, body, { reply_markup: kb }); sent++; } catch (e) { /* пользователь заблокировал бота */ }
+        }
+        return send(chatId, `🎁 Раздача №${gid} отправлена ${sent} пользователям.`, { reply_markup: adminKb() });
+      }
+      case 'lbp': {
+        const nums = text.split(/\s+/).map((x) => Number(x));
+        if (nums.length !== 3 || nums.some((x) => !(x >= 0 && x <= 100000))) return send(chatId, 'Нужно три числа через пробел, например: 100 50 25', { reply_markup: cancelKb() });
+        EX.setPrizes(nums);
+        dialogs.delete(chatId);
+        return send(chatId, `✅ Призы сохранены: 1 место — ${nums[0]} ★, 2 — ${nums[1]} ★, 3 — ${nums[2]} ★. Выплата кнопкой «Выплатить топ-3».`, { reply_markup: adminKb() });
+      }
       case 'task_title':
         if (!text || text.length > 60) return send(chatId, 'Название до 60 символов.', { reply_markup: cancelKb() });
         d.title = text; st.step = 'task_reward';
@@ -229,12 +305,45 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
     return send(chatId, `✅ Задание №${id} создано: «${d.title}», ${d.reward} ★, ${kind}. Оно появится в мини-аппе.`, { reply_markup: adminKb() });
   }
 
+  async function showUser(chatId, uid) {
+    const i = AX.userInfo(uid);
+    if (!i) return send(chatId, 'Игрок не найден.', { reply_markup: adminKb() });
+    const who = i.username ? `@${plain(i.username)}` : plain(i.first_name || 'без имени');
+    const text = [
+      `👤 <b>${who}</b> · <code>${uid}</code>`,
+      `Баланс: ${i.balance} ★ · пополнено: ${i.deposited} ★`,
+      `Игр: ${i.games} · рефералов: ${i.refs}`,
+      i.banned ? '🚫 Заблокирован' : '✅ Активен',
+    ].join('\n');
+    return send(chatId, text, { reply_markup: { inline_keyboard: [
+      [{ text: '💰 Начислить / списать', callback_data: `usr:add:${uid}` }],
+      [i.banned ? { text: '✅ Разблокировать', callback_data: `usr:unban:${uid}` } : { text: '🚫 Заблокировать', callback_data: `usr:ban:${uid}` }],
+      [{ text: '✖ Назад', callback_data: 'adm:cancel' }],
+    ] } });
+  }
+
   async function onAdminCallback(q) {
     const chatId = q.message.chat.id;
     const data = q.data;
     const ack = () => api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
     await ack();
     if (data === 'adm:cancel') { dialogs.delete(chatId); return send(chatId, 'Отменено.', { reply_markup: adminKb() }); }
+    if (data === 'adm:gv') { await startDialog(chatId, 'gv_amount'); return send(chatId, 'Сколько ★ получит каждый, кто успеет (1–1000)?', { reply_markup: cancelKb() }); }
+    if (data === 'adm:lbp') {
+      await startDialog(chatId, 'lbp');
+      const cur = EX.getPrizes();
+      return send(chatId, `Призы за 1, 2 и 3 места недели в ★ через пробел, например: 100 50 25.\nСейчас: ${cur.length ? cur.join(' / ') : 'не заданы'}`, { reply_markup: cancelKb() });
+    }
+    if (data === 'adm:lbpay') {
+      try {
+        const payouts = EX.payWeeklyPrizes();
+        if (!payouts.length) return send(chatId, 'Призы не заданы или в топе никого нет.', { reply_markup: adminKb() });
+        for (const p of payouts) await send(p.id, `🏆 Ты занял ${p.place} место в топе недели и получаешь ${p.amount} ★!`).catch(() => { });
+        return send(chatId, 'Выплачено:\n' + payouts.map((p) => `${p.place} место — ${plain(p.name)}: ${p.amount} ★`).join('\n'), { reply_markup: adminKb() });
+      } catch (e) {
+        return send(chatId, e.message, { reply_markup: adminKb() });
+      }
+    }
     if (data === 'adm:task') { await startDialog(chatId, 'task_title'); return send(chatId, 'Название задания (например «Подпишись на канал»):', { reply_markup: cancelKb() }); }
     if (data === 'tk:sub') {
       const st = dialogs.get(chatId);
@@ -257,6 +366,80 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         : st.data.kind === 'stars' ? 'Сколько ★ начислить:'
           : `Какой скин? (${SKINS.join(', ')})`;
       return send(chatId, hint, { reply_markup: cancelKb() });
+    }
+    if (data === 'adm:gift') { await startDialog(chatId, 'gift_name'); return send(chatId, 'Название подарка:', { reply_markup: cancelKb() }); }
+    if (data === 'adm:giftlist') {
+      const list = AX.listGifts();
+      if (!list.length) return send(chatId, 'Своих подарков пока нет.', { reply_markup: adminKb() });
+      for (const g of list) {
+        await send(chatId, `№${g.id} · ${g.name} · ${g.price} ★ · ${g.active ? 'активен' : 'скрыт'}`, { reply_markup: { inline_keyboard: [[
+          { text: g.active ? '🙈 Скрыть' : '👁 Показать', callback_data: `gf:${g.id}` },
+        ]] } });
+      }
+      return;
+    }
+    if (data.startsWith('gf:')) {
+      const id = Number(data.slice(3));
+      const g = AX.listGifts().find((x) => x.id === id);
+      if (g) AX.setGiftActive(id, !g.active);
+      return send(chatId, `Подарок №${id} ${g && g.active ? 'скрыт' : 'показан'}.`, { reply_markup: adminKb() });
+    }
+    if (data === 'adm:caselist') {
+      const list = AX.listAllCases();
+      if (!list.length) return send(chatId, 'Кейсов нет.', { reply_markup: adminKb() });
+      for (const c of list) {
+        await send(chatId, `№${c.id} · ${c.name} · ${c.price} ★ · RTP ${(c.rtp * 100).toFixed(0)}% · ${c.active ? 'активен' : 'скрыт'}`, { reply_markup: { inline_keyboard: [[
+          { text: c.active ? '🙈 Скрыть' : '👁 Показать', callback_data: `cs:${c.id}` },
+        ]] } });
+      }
+      return;
+    }
+    if (data.startsWith('cs:')) {
+      const r = AX.toggleCase(Number(data.slice(3)));
+      return send(chatId, r ? (r.active ? 'Кейс показан в мини-аппе.' : 'Кейс скрыт из мини-аппа.') : 'Кейс не найден.', { reply_markup: adminKb() });
+    }
+    if (data === 'adm:promolist') {
+      const list = AX.listPromos();
+      if (!list.length) return send(chatId, 'Промокодов нет.', { reply_markup: adminKb() });
+      for (const p of list) {
+        const live = p.used < p.max_uses;
+        await send(chatId, `<code>${p.code}</code> · ${p.kind} ${p.value} · использовано ${p.used}/${p.max_uses}`, { reply_markup: live ? { inline_keyboard: [[
+          { text: '⛔ Выключить', callback_data: `pr:${p.code}` },
+        ]] } : undefined });
+      }
+      return;
+    }
+    if (data.startsWith('pr:')) {
+      AX.disablePromo(data.slice(3));
+      return send(chatId, `Промокод ${plain(data.slice(3))} выключен.`, { reply_markup: adminKb() });
+    }
+    if (data === 'adm:stats') {
+      const x = AX.stats();
+      return send(chatId, [
+        '📊 <b>Статистика</b>',
+        `Игроков: ${x.users} (новых за сутки: ${x.activeDay})`,
+        `Пополнено: ${x.deposits} ★`,
+        `Выведено (звёзды): ${x.withdrawnDone} ★`,
+        `Заявок на вывод в ожидании: ${x.pendingWd}`,
+        `Игр сыграно: ${x.games}`,
+        `Ставки: ${x.bets} ★ · выплаты: ${x.payouts} ★`,
+        `<b>Прибыль казино: ${x.houseProfit} ★</b>`,
+      ].join('\n'), { reply_markup: adminKb() });
+    }
+    if (data === 'adm:user') { await startDialog(chatId, 'usr_id'); return send(chatId, 'Telegram ID игрока (число):', { reply_markup: cancelKb() }); }
+    if (data.startsWith('usr:')) {
+      const [, action, idStr] = data.split(':');
+      const uid = Number(idStr);
+      if (action === 'ban' || action === 'unban') {
+        AX.setBanned(uid, action === 'ban');
+        await send(chatId, action === 'ban' ? `🚫 Игрок ${uid} заблокирован.` : `✅ Игрок ${uid} разблокирован.`);
+        return showUser(chatId, uid);
+      }
+      if (action === 'add') {
+        await startDialog(chatId, 'usr_amount', { uid });
+        return send(chatId, 'Сколько ★ начислить (минус — списать)?', { reply_markup: cancelKb() });
+      }
+      return;
     }
     if (data === 'adm:case') { await startDialog(chatId, 'case_name'); return send(chatId, 'Название кейса:', { reply_markup: cancelKb() }); }
     if (data === 'case:ok') {
@@ -340,6 +523,18 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
   }
 
   // ---------- маршрутизация ----------
+  async function sendRef(chatId, uid) {
+    const me = process.env.BOT_USERNAME;
+    const link = me ? `https://t.me/${me}?start=ref_${uid}` : 'появится после запуска бота';
+    const st = D.referralStats(uid);
+    return send(chatId, `🔗 Твоя реферальная ссылка:\n${link}\n\n5 ★ за каждого нового друга и 10% от его пополнений.\nДрузей: ${st.friends}, доход: ${st.income} ★`);
+  }
+  async function sendTop(chatId) {
+    const rows = EX.leaderboard('week', 5);
+    if (!rows.length) return send(chatId, 'На этой неделе пока никто не выигрывал.');
+    return send(chatId, '🏆 Топ недели:\n' + rows.map((r) => `${r.place}. ${plain(r.name)} — ${r.won} ★`).join('\n'));
+  }
+
   async function handleUpdate(u) {
     if (u.pre_checkout_query) return onPreCheckout(u.pre_checkout_query);
     if (u.callback_query) {
@@ -348,7 +543,20 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         await api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
         return send(q.message.chat.id, 'Правила: играй честно, RTP указан в настройках игры. Вывод звёзд и NFT — заявкой, её обрабатывает администратор.');
       }
-      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:')) {
+      if (q.data === 'nav:ref') {
+        await api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
+        return sendRef(q.message.chat.id, q.from.id);
+      }
+      if (q.data === 'nav:top') {
+        await api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
+        return sendTop(q.message.chat.id);
+      }
+      if (q.data.startsWith('gv:')) {
+        let text;
+        try { text = `+${EX.claimGiveaway(Number(q.data.slice(3)), q.from.id)} ★ зачислено!`; } catch (e) { text = e.message; }
+        return api('answerCallbackQuery', { callback_query_id: q.id, text, show_alert: true }).catch(() => { });
+      }
+      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:')) {
         if (!isAdmin(q.from.id)) return api('answerCallbackQuery', { callback_query_id: q.id, text: 'Нет доступа' }).catch(() => { });
         return onAdminCallback(q);
       }
@@ -365,6 +573,8 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       return showAdmin(msg.chat.id);
     }
     if (text === '/cancel') { dialogs.delete(msg.chat.id); return; }
+    if (text === '/ref') return sendRef(msg.chat.id, msg.from.id);
+    if (text === '/top') return sendTop(msg.chat.id);
     if (isAdmin(msg.from.id) && dialogs.has(msg.chat.id)) {
       return onAdminText(msg, dialogs.get(msg.chat.id));
     }
@@ -382,7 +592,13 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
   async function start() {
     if (running) return;
     running = true;
-    await api('setMyCommands', { commands: [{ command: 'start', description: 'Начать' }] }).catch(() => { });
+    await api('setMyCommands', { commands: [
+      { command: 'start', description: 'Начать' },
+      { command: 'ref', description: 'Моя реферальная ссылка' },
+      { command: 'top', description: 'Топ недели' },
+    ] }).catch(() => { });
+    // username бота нужен для реферальной ссылки; сохраняем, если не задан в Render
+    try { const me = await api('getMe'); if (me && me.username) process.env.BOT_USERNAME = me.username; } catch (e) { /* не критично */ }
     (async () => {
       while (running) {
         try { await pollOnce(); } catch (e) { log.error('poll error', e.message); await new Promise((r) => setTimeout(r, 3000)); }
