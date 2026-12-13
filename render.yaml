@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: star-comics-api
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false   # например https://your-site.netlify.app
+      - key: DB_PATH
+        value: /tmp/casino.db
