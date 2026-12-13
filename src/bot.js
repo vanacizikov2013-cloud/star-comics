@@ -62,6 +62,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       [{ text: '🎟 Промокод', callback_data: 'adm:promo' }, { text: '📦 Кейс', callback_data: 'adm:case' }],
       [{ text: '🎵 Музыка', callback_data: 'adm:music' }, { text: '📤 Заявки на вывод', callback_data: 'adm:wd' }],
       [{ text: '📣 Рассылка', callback_data: 'adm:mail' }, { text: '⚙️ RTP игр', callback_data: 'adm:rtp' }],
+      [{ text: '🎯 Задание', callback_data: 'adm:task' }],
     ],
   });
   const cancelKb = () => ({ inline_keyboard: [[{ text: '✖ Отмена', callback_data: 'adm:cancel' }]] });
@@ -69,7 +70,11 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
   // ---------- пользователь ----------
   async function onStart(msg) {
     const name = msg.from.first_name || 'друг';
+    const existed = !!D.getUser(msg.from.id);
     D.upsertUser({ id: msg.from.id, username: msg.from.username, first_name: msg.from.first_name });
+    // ссылка вида /start ref_<id>: новый пользователь становится рефералом, один раз
+    const ref = (msg.text || '').match(/^\/start\s+ref_(\d+)/);
+    if (!existed && ref) D.setReferrer(msg.from.id, Number(ref[1]));
     await send(msg.chat.id,
       `Привет, <b>${name}</b>! 👋\n\nДобро пожаловать в <b>STAR COMICS</b> 🎁\nОткрывай кейсы, играй в мини-игры и выигрывай НФТ и звёзды.`,
       { reply_markup: mainKb() });
@@ -164,6 +169,29 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
             [{ text: '✖ Отмена', callback_data: 'adm:cancel' }],
           ] } });
       }
+      case 'task_title':
+        if (!text || text.length > 60) return send(chatId, 'Название до 60 символов.', { reply_markup: cancelKb() });
+        d.title = text; st.step = 'task_reward';
+        return send(chatId, 'Награда в ★ (от 1 до 1000):', { reply_markup: cancelKb() });
+      case 'task_reward': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 1 && n <= 1000)) return send(chatId, 'Награда от 1 до 1000 ★.', { reply_markup: cancelKb() });
+        d.reward = n; st.step = 'task_kind';
+        return send(chatId, 'Какое задание?', { reply_markup: { inline_keyboard: [
+          [{ text: '📣 Подписка на канал (проверяется)', callback_data: 'tk:sub' }],
+          [{ text: '🔗 Просто переход по ссылке', callback_data: 'tk:link' }],
+          [{ text: '✖ Отмена', callback_data: 'adm:cancel' }],
+        ] } });
+      }
+      case 'task_chat': {
+        if (!/^@[A-Za-z0-9_]{5,}$/.test(text)) return send(chatId, 'Укажи юзернейм канала с @, например @my_channel.', { reply_markup: cancelKb() });
+        d.chat = text; d.url = `https://t.me/${text.slice(1)}`;
+        return saveTask(chatId, d);
+      }
+      case 'task_url':
+        if (!/^https:\/\/\S+$/.test(text)) return send(chatId, 'Ссылка должна начинаться с https://', { reply_markup: cancelKb() });
+        d.chat = null; d.url = text;
+        return saveTask(chatId, d);
       case 'music_title':
         if (!text) return send(chatId, 'Напиши название трека.', { reply_markup: cancelKb() });
         d.title = text; st.step = 'music_file';
@@ -194,12 +222,32 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
     }
   }
 
+  async function saveTask(chatId, d) {
+    dialogs.delete(chatId);
+    const id = D.createTask({ title: d.title, reward: d.reward, url: d.url, chat: d.chat });
+    const kind = d.chat ? `подписка на ${d.chat} (проверяется)` : 'переход по ссылке';
+    return send(chatId, `✅ Задание №${id} создано: «${d.title}», ${d.reward} ★, ${kind}. Оно появится в мини-аппе.`, { reply_markup: adminKb() });
+  }
+
   async function onAdminCallback(q) {
     const chatId = q.message.chat.id;
     const data = q.data;
     const ack = () => api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
     await ack();
     if (data === 'adm:cancel') { dialogs.delete(chatId); return send(chatId, 'Отменено.', { reply_markup: adminKb() }); }
+    if (data === 'adm:task') { await startDialog(chatId, 'task_title'); return send(chatId, 'Название задания (например «Подпишись на канал»):', { reply_markup: cancelKb() }); }
+    if (data === 'tk:sub') {
+      const st = dialogs.get(chatId);
+      if (!st || st.step !== 'task_kind') return;
+      st.step = 'task_chat';
+      return send(chatId, 'Юзернейм канала с @. Бот должен быть админом этого канала, иначе проверка не сработает:', { reply_markup: cancelKb() });
+    }
+    if (data === 'tk:link') {
+      const st = dialogs.get(chatId);
+      if (!st || st.step !== 'task_kind') return;
+      st.step = 'task_url';
+      return send(chatId, 'Ссылка (https://…):', { reply_markup: cancelKb() });
+    }
     if (data === 'adm:promo') { await startDialog(chatId, 'promo_code'); return send(chatId, 'Введи промокод (латиница и цифры):', { reply_markup: cancelKb() }); }
     if (data.startsWith('pk:')) {
       const st = dialogs.get(chatId);
@@ -300,7 +348,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         await api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
         return send(q.message.chat.id, 'Правила: играй честно, RTP указан в настройках игры. Вывод звёзд и NFT — заявкой, её обрабатывает администратор.');
       }
-      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:')) {
+      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:')) {
         if (!isAdmin(q.from.id)) return api('answerCallbackQuery', { callback_query_id: q.id, text: 'Нет доступа' }).catch(() => { });
         return onAdminCallback(q);
       }

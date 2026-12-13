@@ -100,6 +100,24 @@ CREATE TABLE IF NOT EXISTS crash_rounds (
 );
 `);
 
+// задания и рефералы
+db.exec(`
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  reward INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  chat TEXT,                      -- @username канала для проверки подписки, либо NULL
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_claims (task_id INTEGER, tg_id INTEGER, PRIMARY KEY (task_id, tg_id));
+`);
+try { db.exec('ALTER TABLE users ADD COLUMN referrer INTEGER'); } catch (e) { /* колонка уже есть */ }
+
+const REF_JOIN_BONUS = 5;   // ★ рефереру за регистрацию друга
+const REF_PCT = 10;         // % от пополнений друга рефереру
+
 const now = () => Date.now();
 // транзакции с поддержкой вложенности (SAVEPOINT)
 let txDepth = 0;
@@ -275,6 +293,7 @@ function creditDeposit(payload, telegramChargeId) {
     if (bonusPct) db.prepare('UPDATE users SET deposit_bonus = 0 WHERE tg_id = ?').run(d.tg_id);
     credit(d.tg_id, d.amount, `deposit:${telegramChargeId || payload}`);
     if (bonus > 0) credit(d.tg_id, bonus, `deposit_bonus:${bonusPct}%`);
+    payReferralCut(d.tg_id, d.amount);
     return { amount: d.amount, bonus, tgId: d.tg_id };
   });
 }
@@ -337,8 +356,62 @@ function adventOpened(tgId) {
     .reduce((acc, r) => { acc[r.day] = JSON.parse(r.reward); return acc; }, {});
 }
 
+// ---------- рефералы ----------
+// Вызывается только для нового пользователя, который пришёл по ссылке ref_<id>
+function setReferrer(tgId, refId) {
+  return tx(() => {
+    const me = getUser(tgId);
+    if (!me || me.referrer || refId === tgId) return false;
+    if (!getUser(refId)) return false;
+    db.prepare('UPDATE users SET referrer = ? WHERE tg_id = ?').run(refId, tgId);
+    credit(refId, REF_JOIN_BONUS, `ref_join:${tgId}`);
+    return true;
+  });
+}
+// Процент от пополнения друга уходит рефереру
+function payReferralCut(tgId, amount) {
+  const u = getUser(tgId);
+  if (!u || !u.referrer) return 0;
+  const cut = Math.floor((amount * REF_PCT) / 100);
+  if (cut > 0) credit(u.referrer, cut, `ref_cut:${tgId}`);
+  return cut;
+}
+function referralStats(tgId) {
+  const friends = db.prepare('SELECT COUNT(*) AS n FROM users WHERE referrer = ?').get(tgId).n;
+  const income = db.prepare("SELECT COALESCE(SUM(delta), 0) AS s FROM ledger WHERE tg_id = ? AND reason LIKE 'ref_%'").get(tgId).s;
+  return { friends, income, joinBonus: REF_JOIN_BONUS, pct: REF_PCT };
+}
+
+// ---------- задания ----------
+function createTask({ title, reward, url, chat }) {
+  return db.prepare('INSERT INTO tasks (title, reward, url, chat, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(title, reward, url, chat || null, now()).lastInsertRowid;
+}
+function listTasks(tgId) {
+  return db.prepare(`SELECT t.id, t.title, t.reward, t.url, t.chat,
+                       (SELECT 1 FROM task_claims c WHERE c.task_id = t.id AND c.tg_id = ?) AS done
+                     FROM tasks t WHERE t.active = 1 ORDER BY t.id`)
+    .all(tgId).map((t) => ({ ...t, done: !!t.done }));
+}
+function getTask(id) {
+  return db.prepare('SELECT * FROM tasks WHERE id = ? AND active = 1').get(id) || null;
+}
+// Награда выдаётся один раз. Проверку подписки делает вызывающий код до этого вызова.
+function claimTask(tgId, taskId) {
+  return tx(() => {
+    const t = getTask(taskId);
+    if (!t) throw new Error('Задание не найдено');
+    if (db.prepare('SELECT 1 FROM task_claims WHERE task_id = ? AND tg_id = ?').get(taskId, tgId)) throw new Error('Награда уже получена');
+    db.prepare('INSERT INTO task_claims (task_id, tg_id) VALUES (?, ?)').run(taskId, tgId);
+    credit(tgId, t.reward, `task:${taskId}`);
+    return t.reward;
+  });
+}
+
 module.exports = {
   db, tx, now,
+  setReferrer, payReferralCut, referralStats,
+  createTask, listTasks, getTask, claimTask,
   DEFAULT_RTP, GAMES_WITH_RTP, getSetting, setSetting, getRtp, setRtp, getMinWithdraw,
   upsertUser, getUser, debit, credit, getBalance, addLedger,
   nftById, catalog, HOLD_MS, addNft, listInventory, getInventoryItem, lockNftForBet, sellNft,
@@ -348,6 +421,8 @@ module.exports = {
   redeemPromo, createPromo,
   lastAdventOpen, adventOpened,
   addMusic: (title, fileId) => db.prepare('INSERT INTO music (title, file_id, created_at) VALUES (?, ?, ?)').run(title, fileId, now()),
+  listMusic: () => db.prepare('SELECT id, title FROM music ORDER BY id ASC').all(),
+  getMusic: (id) => db.prepare('SELECT id, title, file_id FROM music WHERE id = ?').get(id) || null,
   allUserIds: () => db.prepare('SELECT tg_id FROM users WHERE banned = 0').all().map((r) => r.tg_id),
   getWithdrawal: (id) => db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(id),
   getDeposit: (payload) => db.prepare('SELECT * FROM deposits WHERE payload = ?').get(payload),

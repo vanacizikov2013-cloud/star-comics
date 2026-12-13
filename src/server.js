@@ -8,6 +8,7 @@ const G = require('./games');
 const G2 = require('./games2');
 const { verifyInitData, createStarsInvoiceLink } = require('./telegram');
 const { createBot } = require('./bot');
+const { isSubscribed } = require('./tasks_check');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const app = express();
@@ -60,6 +61,44 @@ app.get('/api/img/:id', async (req, res) => {
   }
 });
 
+// музыка, загруженная через бота: список и потоковая отдача файла (без авторизации, как картинки)
+const musicCache = new Map();
+app.get('/api/music', h(() => ({ tracks: D.listMusic() })));
+app.get('/api/music/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.sendStatus(400);
+    let entry = musicCache.get(id);
+    if (!entry) {
+      const t = D.getMusic(id);
+      if (!t) return res.sendStatus(404);
+      const f = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${t.file_id}`).then((r) => r.json());
+      if (!f.ok) return res.sendStatus(404);
+      const file = await fetch(`https://api.telegram.org/file/bot${BOT_TOKEN}/${f.result.file_path}`);
+      entry = { type: file.headers.get('content-type') || 'audio/mpeg', buf: Buffer.from(await file.arrayBuffer()) };
+      musicCache.set(id, entry);
+    }
+    res.set('Content-Type', entry.type).set('Cache-Control', 'public, max-age=86400').send(entry.buf);
+  } catch (e) {
+    res.sendStatus(502);
+  }
+});
+
+// задания: список с отметкой «уже получено»
+app.get('/api/tasks', auth, h((req) => ({ tasks: D.listTasks(req.tgId) })));
+
+// получение награды: для подписки сервер сам проверяет участие в канале
+app.post('/api/task/claim', auth, h(async (req) => {
+  const t = D.getTask(Number(req.body.id));
+  if (!t) throw new Error('Задание не найдено');
+  if (t.chat) {
+    const ok = await isSubscribed({ token: BOT_TOKEN, chat: t.chat, userId: req.tgId });
+    if (!ok) throw new Error(`Сначала подпишись на ${t.chat}, потом нажми «Проверить» ещё раз`);
+  }
+  const reward = D.claimTask(req.tgId, t.id);
+  return { ok: true, reward, balance: D.getBalance(req.tgId) };
+}));
+
 app.get('/api/me', auth, h((req) => {
   const u = D.getUser(req.tgId);
   return {
@@ -72,6 +111,10 @@ app.get('/api/me', auth, h((req) => {
     inventory: D.listInventory(req.tgId),
     minWithdraw: D.getMinWithdraw(),
     rtp: Object.fromEntries(D.GAMES_WITH_RTP.map((g) => [g, D.getRtp(g)])),
+    referral: {
+      ...D.referralStats(req.tgId),
+      link: process.env.BOT_USERNAME ? `https://t.me/${process.env.BOT_USERNAME}?start=ref_${req.tgId}` : null,
+    },
   };
 }));
 
