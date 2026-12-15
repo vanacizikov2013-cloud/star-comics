@@ -144,4 +144,23 @@ function tradePlay(tgId, betRaw, dirRaw) {
   });
 }
 
-module.exports = { tradePlay, scratchBuy, pokerPlay, scratchBoard, classify, POKER_EV_BASE, POKER_PROB, POKER_BASE, SCRATCH_SYMS };
+// ================= ЗВЁЗДНЫЙ ТИРАЖ =================
+// Выбери число 1–9. Сервер тянет число: совпало — ставка × 9 × RTP (шанс 1/9).
+function tirageplay(tgId, betRaw, numRaw) {
+  const bet = G.checkBet(betRaw);
+  const num = Math.floor(Number(numRaw));
+  if (!(num >= 1 && num <= 9)) throw new Error('Выбери число от 1 до 9');
+  return D.tx(() => {
+    D.debit(tgId, bet, 'bet:tirage');
+    const rtp = D.getRtp('tirage');
+    const drawn = crypto.randomInt(1, 10);
+    const win = drawn === num;
+    const mult = Math.round(9 * rtp * 100) / 100;
+    const payout = win ? Math.floor(bet * mult) : 0;
+    if (payout > 0) D.credit(tgId, payout, 'win:tirage');
+    logGame(tgId, 'tirage', bet, { num, drawn }, payout, win ? 'won' : 'lost');
+    return { num, drawn, win, mult, payout, bet, balance: D.getBalance(tgId) };
+  });
+}
+
+module.exports = { tirageplay, tradePlay, scratchBuy, pokerPlay, scratchBoard, classify, POKER_EV_BASE, POKER_PROB, POKER_BASE, SCRATCH_SYMS };

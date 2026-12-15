@@ -12,6 +12,7 @@ const { isSubscribed } = require('./tasks_check');
 const EX = require('./extras');
 const PV = require('./pvp');
 const GM3 = require('./games3');
+const G4 = require('./games4');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const app = express();
@@ -174,12 +175,19 @@ app.post('/api/pvp/cancel', auth, h((req) => PV.cancel(req.tgId)));
 app.post('/api/scratch/buy', auth, h((req) => GM3.scratchBuy(req.tgId, req.body.bet)));
 app.post('/api/poker/play', auth, h((req) => GM3.pokerPlay(req.tgId, req.body.bet)));
 app.post('/api/trade/play', auth, h((req) => GM3.tradePlay(req.tgId, req.body.bet, req.body.dir)));
+app.post('/api/tirage/play', auth, h((req) => GM3.tirageplay(req.tgId, req.body.bet, req.body.num)));
 
 app.get('/api/mines/active', auth, h((req) => ({ game: G.minesActive(req.tgId) })));
 app.post('/api/mines/start', auth, h((req) => G.minesStart(req.tgId, req.body.bet, req.body.count)));
 app.post('/api/mines/reveal', auth, h((req) => G.minesReveal(req.tgId, req.body.gameId, req.body.cell)));
 app.post('/api/mines/cashout', auth, h((req) => G.minesCashout(req.tgId, req.body.gameId)));
 
+app.post('/api/aviator/start', auth, h((req) => G4.aviatorStart(req.tgId, req.body.bet)));
+app.get('/api/aviator/state', auth, h((req) => G4.aviatorState(req.tgId)));
+app.get('/api/aviator/history', auth, h((req) => G4.aviatorHistory(req.tgId)));
+app.post('/api/aviator/finish', auth, h((req) => G4.aviatorFinish(req.tgId, req.body.inputs)));
+app.get('/api/lottery', auth, h((req) => G4.lotteryList(req.tgId)));
+app.post('/api/lottery/buy', auth, h((req) => G4.lotteryBuy(req.tgId, req.body.id, req.body.count)));
 app.get('/api/rocket/state', auth, h((req) => G.rocketState(req.tgId)));
 app.post('/api/rocket/bet', auth, h((req) => G.rocketBet(req.tgId, D.getUser(req.tgId).first_name || 'Игрок', { bet: req.body.bet, nftUid: req.body.nftUid })));
 app.post('/api/rocket/cashout', auth, h((req) => G.rocketCashout(req.tgId)));

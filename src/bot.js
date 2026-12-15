@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const D = require('./db');
 const AX = require('./admin_ext');
+const G4 = require('./games4');
 
 const SKINS = ['classic', 'cyber', 'sakura', 'ice', 'cosmos', 'berry'];
 const GAMES = ['upgrade', 'mines', 'coin', 'eggs', 'rocket', 'pvp', 'wheel', 'chicken', 'penalty', 'case', 'advent'];
@@ -18,7 +19,7 @@ function buildCaseItems(price, rtp) {
     { type: 'stars', amount: Math.max(1, Math.round(price * 0.3)), weight: 40 },
     { type: 'stars', amount: Math.max(1, Math.round(price * 1.0)), weight: 30 },
   ];
-  const pool = D.catalog.filter((n) => n.price != null && n.price >= price && n.price <= 3 * price);
+  const pool = D.catalog.filter((n) => n.price != null && !n.hidden && n.price >= price && n.price <= 3 * price);
   for (let i = pool.length - 1; i > 0; i--) {
     const j = crypto.randomInt(0, i + 1);
     [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -65,6 +66,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
   const adminKb = () => ({
     inline_keyboard: [
       [{ text: '🎟 Промокод', callback_data: 'adm:promo' }, { text: '📦 Кейс', callback_data: 'adm:case' }],
+      [{ text: '🎰 Лотерея NFT', callback_data: 'adm:lot' }, { text: '🎰 Лотереи: список', callback_data: 'adm:lotlist' }],
       [{ text: '🎵 Музыка', callback_data: 'adm:music' }, { text: '📤 Заявки на вывод', callback_data: 'adm:wd' }],
       [{ text: '📣 Рассылка', callback_data: 'adm:mail' }, { text: '⚙️ RTP игр', callback_data: 'adm:rtp' }],
       [{ text: '🎯 Задание', callback_data: 'adm:task' }, { text: '🎁 Раздача', callback_data: 'adm:gv' }],
@@ -119,6 +121,28 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         const id = AX.addGift({ name: d.name, price: d.price, photoFileId: d.photo || null });
         dialogs.delete(chatId);
         return send(chatId, `✅ Подарок «${d.name}» (${d.price} ★) добавлен, id ${id}. Он попадает в бонусы кейсов и в NFT-выигрыши.`, { reply_markup: adminKb() });
+      }
+      case 'lot_link': {
+        try { G4.parseNftLink(text); } catch (e) { return send(chatId, e.message, { reply_markup: cancelKb() }); }
+        d.link = text; st.step = 'lot_price';
+        return send(chatId, 'Цена одного билета в ★ (например 50):', { reply_markup: cancelKb() });
+      }
+      case 'lot_price': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 1 && n <= 100000)) return send(chatId, 'Введи число от 1 до 100000.', { reply_markup: cancelKb() });
+        d.price = n; st.step = 'lot_max';
+        return send(chatId, 'Сколько участников (билетов всего) — например 20:', { reply_markup: cancelKb() });
+      }
+      case 'lot_max': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 2 && n <= 10000)) return send(chatId, 'Введи число от 2 до 10000.', { reply_markup: cancelKb() });
+        dialogs.delete(chatId);
+        try {
+          const r = await G4.lotteryCreate({ link: d.link, ticketPrice: d.price, maxPlayers: n });
+          return send(chatId, `✅ Лотерея №${r.id} запущена: «${plain(r.name)}», билет ${d.price} ★, мест ${n}, призовой фонд ${r.pot} ★.\nМодель: ${plain(r.model || '—')}, фон: ${plain(r.backdrop || '—')}, узор: ${plain(r.symbol || '—')}`, { reply_markup: adminKb() });
+        } catch (e) {
+          return send(chatId, 'Не получилось создать: ' + e.message, { reply_markup: adminKb() });
+        }
       }
       case 'usr_id': {
         const id = Math.floor(parseNumber(text));
@@ -367,6 +391,23 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
           : `Какой скин? (${SKINS.join(', ')})`;
       return send(chatId, hint, { reply_markup: cancelKb() });
     }
+    if (data === 'adm:lotlist') {
+      const list = G4.lotteryAdminList();
+      if (!list.length) return send(chatId, 'Активных лотерей нет.', { reply_markup: adminKb() });
+      for (const l of list) {
+        await send(chatId, `№${l.id} · ${plain(l.name)} · билет ${l.ticket_price} ★ · ${l.sold}/${l.max_players}`, { reply_markup: { inline_keyboard: [[
+          { text: '⛔ Отменить и вернуть деньги', callback_data: `lc:${l.id}` },
+        ]] } });
+      }
+      return;
+    }
+    if (data.startsWith('lc:')) {
+      try {
+        const r = G4.lotteryCancel(Number(data.slice(3)));
+        return send(chatId, `Лотерея отменена. Вернули деньги ${r.refunded} игрокам.`, { reply_markup: adminKb() });
+      } catch (e) { return send(chatId, e.message, { reply_markup: adminKb() }); }
+    }
+    if (data === 'adm:lot') { await startDialog(chatId, 'lot_link'); return send(chatId, 'Ссылка на NFT (вида https://t.me/nft/Название-123):', { reply_markup: cancelKb() }); }
     if (data === 'adm:gift') { await startDialog(chatId, 'gift_name'); return send(chatId, 'Название подарка:', { reply_markup: cancelKb() }); }
     if (data === 'adm:giftlist') {
       const list = AX.listGifts();
@@ -556,7 +597,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         try { text = `+${EX.claimGiveaway(Number(q.data.slice(3)), q.from.id)} ★ зачислено!`; } catch (e) { text = e.message; }
         return api('answerCallbackQuery', { callback_query_id: q.id, text, show_alert: true }).catch(() => { });
       }
-      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:')) {
+      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:') || q.data.startsWith('lc:')) {
         if (!isAdmin(q.from.id)) return api('answerCallbackQuery', { callback_query_id: q.id, text: 'Нет доступа' }).catch(() => { });
         return onAdminCallback(q);
       }

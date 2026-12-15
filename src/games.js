@@ -16,7 +16,7 @@ function checkBet(bet) {
 // Выдаёт выигрыш: NFT (самый дорогой, который влезает в сумму) + остаток звёздами
 function payoutWithNft(tgId, amountStars, source) {
   const fits = D.catalog
-    .filter((n) => n.price != null && n.price <= amountStars)
+    .filter((n) => n.price != null && !n.hidden && n.price <= amountStars)
     .sort((a, b) => b.price - a.price);
   if (fits.length && fits[0].price > 0) {
     const nft = fits[0];

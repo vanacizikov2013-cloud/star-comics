@@ -139,7 +139,7 @@ function tx(fn) {
 
 // ---------- настройки и RTP ----------
 const DEFAULT_RTP = 0.6; // 60%
-const GAMES_WITH_RTP = ['mines', 'rocket', 'case', 'advent', 'upgrade', 'coin', 'eggs', 'wheel', 'chicken', 'penalty', 'pvp', 'scratch', 'poker', 'trade'];
+const GAMES_WITH_RTP = ['mines', 'rocket', 'case', 'advent', 'upgrade', 'coin', 'eggs', 'wheel', 'chicken', 'penalty', 'pvp', 'scratch', 'poker', 'trade', 'tirage', 'aviator'];
 
 function getSetting(key, fallback) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
