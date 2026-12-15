@@ -12,7 +12,6 @@ const { isSubscribed } = require('./tasks_check');
 const EX = require('./extras');
 const PV = require('./pvp');
 const GM3 = require('./games3');
-const MK = require('./market');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const app = express();
@@ -175,9 +174,6 @@ app.post('/api/pvp/cancel', auth, h((req) => PV.cancel(req.tgId)));
 app.post('/api/scratch/buy', auth, h((req) => GM3.scratchBuy(req.tgId, req.body.bet)));
 app.post('/api/poker/play', auth, h((req) => GM3.pokerPlay(req.tgId, req.body.bet)));
 app.post('/api/trade/play', auth, h((req) => GM3.tradePlay(req.tgId, req.body.bet, req.body.dir)));
-app.get('/api/market', auth, h((req) => MK.overview(req.tgId)));
-app.post('/api/market/buy', auth, h((req) => MK.buy(req.tgId, req.body.coin, req.body.stars)));
-app.post('/api/market/sell', auth, h((req) => MK.sell(req.tgId, req.body.coin, req.body.units)));
 
 app.get('/api/mines/active', auth, h((req) => ({ game: G.minesActive(req.tgId) })));
 app.post('/api/mines/start', auth, h((req) => G.minesStart(req.tgId, req.body.bet, req.body.count)));
