@@ -258,3 +258,84 @@ module.exports = {
   chickenStart, chickenHop, chickenCashout, chickenActive,
   WHEEL, EGG_MULTS, CHICKEN_MULTS,
 };
+
+// ================= АПГРЕЙД-СТРИК =================
+// Ставка (NFT или ★). Три исхода на полоске:
+//  • бонусная зона 3.5% — стрик: сразу ×1.5, дальше каждый круг 30% на ×1.5, провал не сжигает накопленное;
+//  • обычная выигрышная зона — апгрейд в выбранную цель, шанс как раньше (value/target × RTP);
+//  • промах — ставка сгорает.
+const BONUS_P = 0.035;
+const STREAK_FIRST = 1.5;
+const STREAK_LAP = 0.3;
+const STREAK_GROW = 1.5;
+// ожидаемый множитель стрика: первый ×1.5, дальше геометрически
+const STREAK_EV = STREAK_FIRST * (1 - STREAK_LAP) / (1 - STREAK_LAP * STREAK_GROW);
+const BONUS_EV = BONUS_P * STREAK_EV; // вклад бонуса в RTP (доля от ставки)
+function normalChance(value, target) {
+  if (!target || !(target.price > value)) return 0;
+  return Math.max(0, Math.min(0.85, (value / target.price) * (D.getRtp('upgrade') - BONUS_EV)));
+}
+function streakHitChance() { return BONUS_P; }
+function upgradeStreakStart(tgId, { mode, stake, uid, targetNftId }) {
+  return D.tx(() => {
+    if (activeGame(tgId, 'upgrade')) throw new Error('Сначала заверши текущий стрик');
+    const target = targetNftId ? D.nftById(Number(targetNftId)) : null;
+    if (targetNftId && (!target || target.price == null)) throw new Error('Цель не найдена');
+    let value, usedUid = null;
+    if (mode === 'nft') {
+      const item = D.lockNftForBet(tgId, uid);
+      value = D.nftById(item.nft_id).price;
+      usedUid = uid;
+    } else {
+      value = floor(Number(stake));
+      if (!(value >= 20)) throw new Error('Ставка от 20 ★');
+      D.debit(tgId, value, 'bet:upgrade');
+    }
+    const pWin = normalChance(value, target);
+    const roll = randf();
+    if (usedUid) D.db.prepare("UPDATE inventory SET status = 'burned' WHERE uid = ?").run(usedUid);
+
+    if (roll < BONUS_P) {
+      const cur = floor(value * STREAK_FIRST);
+      const r = D.db.prepare("INSERT INTO games (tg_id, game, bet, state, status, created_at) VALUES (?, 'upgrade', ?, ?, 'active', ?)")
+        .run(tgId, value, JSON.stringify({ value: cur, laps: 1, mode }), D.now());
+      return { kind: 'bonus', hit: true, gameId: Number(r.lastInsertRowid), value: cur, laps: 1, balance: D.getBalance(tgId) };
+    }
+    if (roll < BONUS_P + pWin) {
+      const prizeUid = D.addNft(tgId, target.id, 'upgrade');
+      logGame(tgId, 'upgrade', value, { target: target.id, streak: false }, target.price, 'won');
+      return { kind: 'win', hit: true, value: target.price, targetNftId: target.id, prizeUid, balance: D.getBalance(tgId) };
+    }
+    logGame(tgId, 'upgrade', value, { mode, streak: false, target: target ? target.id : null }, 0, 'lost');
+    return { kind: 'miss', hit: false, value, balance: D.getBalance(tgId) };
+  });
+}
+// один круг стрика: сервер сам решает, попал ли круг
+function upgradeStreakLap(tgId, gameId) {
+  return D.tx(() => {
+    const { g, state } = loadActive(tgId, 'upgrade', gameId);
+    if (randf() < STREAK_LAP) {
+      state.value = floor(state.value * STREAK_GROW);
+      state.laps += 1;
+      D.db.prepare('UPDATE games SET state = ? WHERE id = ?').run(JSON.stringify(state), g.id);
+      return { win: true, value: state.value, laps: state.laps, done: false };
+    }
+    // провал: забираем накопленное
+    D.db.prepare("UPDATE games SET status = 'won', state = ?, payout = ? WHERE id = ?").run(JSON.stringify(state), state.value, g.id);
+    D.credit(tgId, state.value, 'win:upgrade');
+    return { win: false, value: state.value, laps: state.laps, done: true, balance: D.getBalance(tgId) };
+  });
+}
+function upgradeStreakActive(tgId) {
+  const g = activeGame(tgId, 'upgrade');
+  if (!g) return null;
+  const s = JSON.parse(g.state);
+  return { gameId: g.id, value: s.value, laps: s.laps };
+}
+module.exports.upgradeStreakStart = upgradeStreakStart;
+module.exports.upgradeStreakLap = upgradeStreakLap;
+module.exports.upgradeStreakActive = upgradeStreakActive;
+module.exports.streakHitChance = streakHitChance;
+module.exports.normalChance = normalChance;
+module.exports.BONUS_P = BONUS_P;
+module.exports.STREAK_EV = STREAK_EV;

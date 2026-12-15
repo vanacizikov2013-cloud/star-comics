@@ -12,6 +12,7 @@ const { isSubscribed } = require('./tasks_check');
 const EX = require('./extras');
 const PV = require('./pvp');
 const GM3 = require('./games3');
+const MK = require('./market');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const app = express();
@@ -174,6 +175,9 @@ app.post('/api/pvp/cancel', auth, h((req) => PV.cancel(req.tgId)));
 app.post('/api/scratch/buy', auth, h((req) => GM3.scratchBuy(req.tgId, req.body.bet)));
 app.post('/api/poker/play', auth, h((req) => GM3.pokerPlay(req.tgId, req.body.bet)));
 app.post('/api/trade/play', auth, h((req) => GM3.tradePlay(req.tgId, req.body.bet, req.body.dir)));
+app.get('/api/market', auth, h((req) => MK.overview(req.tgId)));
+app.post('/api/market/buy', auth, h((req) => MK.buy(req.tgId, req.body.coin, req.body.stars)));
+app.post('/api/market/sell', auth, h((req) => MK.sell(req.tgId, req.body.coin, req.body.units)));
 
 app.get('/api/mines/active', auth, h((req) => ({ game: G.minesActive(req.tgId) })));
 app.post('/api/mines/start', auth, h((req) => G.minesStart(req.tgId, req.body.bet, req.body.count)));
@@ -188,6 +192,9 @@ app.get('/api/advent', auth, h((req) => G.adventState(req.tgId)));
 // ---- остальные игры ----
 app.post('/api/coin/play', auth, h((req) => G2.coinPlay(req.tgId, req.body.bet, req.body.side)));
 app.post('/api/upgrade/play', auth, h((req) => G2.upgradePlay(req.tgId, req.body)));
+app.post('/api/upgrade/start', auth, h((req) => G2.upgradeStreakStart(req.tgId, req.body)));
+app.post('/api/upgrade/lap', auth, h((req) => G2.upgradeStreakLap(req.tgId, req.body.gameId)));
+app.get('/api/upgrade/active', auth, h((req) => ({ game: G2.upgradeStreakActive(req.tgId) })));
 app.post('/api/wheel/play', auth, h((req) => G2.wheelPlay(req.tgId, req.body.bet)));
 app.post('/api/penalty/play', auth, h((req) => G2.penaltyPlay(req.tgId, req.body.bet, req.body.zone)));
 app.post('/api/pvp/play', auth, h((req) => G2.pvpPlay(req.tgId, req.body.bet)));
