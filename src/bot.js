@@ -124,7 +124,13 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       }
       case 'lot_link': {
         try { G4.parseNftLink(text); } catch (e) { return send(chatId, e.message, { reply_markup: cancelKb() }); }
-        d.link = text; st.step = 'lot_price';
+        d.link = text; st.step = 'lot_nftprice';
+        return send(chatId, 'Какая у NFT цена в ★ (сколько он стоит, так он попадёт в инвентарь с этой ценой)?', { reply_markup: cancelKb() });
+      }
+      case 'lot_nftprice': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 1 && n <= 100000000)) return send(chatId, 'Введи число от 1 до 100000000.', { reply_markup: cancelKb() });
+        d.nftPrice = n; st.step = 'lot_price';
         return send(chatId, 'Цена одного билета в ★ (например 50):', { reply_markup: cancelKb() });
       }
       case 'lot_price': {
@@ -138,8 +144,8 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         if (!(n >= 2 && n <= 10000)) return send(chatId, 'Введи число от 2 до 10000.', { reply_markup: cancelKb() });
         dialogs.delete(chatId);
         try {
-          const r = await G4.lotteryCreate({ link: d.link, ticketPrice: d.price, maxPlayers: n });
-          return send(chatId, `✅ Лотерея №${r.id} запущена: «${plain(r.name)}», билет ${d.price} ★, мест ${n}, призовой фонд ${r.pot} ★.\nМодель: ${plain(r.model || '—')}, фон: ${plain(r.backdrop || '—')}, узор: ${plain(r.symbol || '—')}`, { reply_markup: adminKb() });
+          const r = await G4.lotteryCreate({ link: d.link, ticketPrice: d.price, maxPlayers: n, nftPrice: d.nftPrice });
+          return send(chatId, `✅ Лотерея №${r.id} запущена: «${plain(r.name)}», билет ${d.price} ★, мест ${n}, цена NFT ${r.pot} ★ (попадёт в инвентарь победителя).\nМодель: ${plain(r.model || '—')}, фон: ${plain(r.backdrop || '—')}, узор: ${plain(r.symbol || '—')}`, { reply_markup: adminKb() });
         } catch (e) {
           return send(chatId, 'Не получилось создать: ' + e.message, { reply_markup: adminKb() });
         }

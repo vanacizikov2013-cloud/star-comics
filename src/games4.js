@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS lottery_tickets (
   PRIMARY KEY (lottery_id, tg_id)
 );`);
 
+try { D.db.exec('ALTER TABLE lotteries ADD COLUMN nft_price INTEGER'); } catch (e) { /* уже есть */ }
 const LOT_BASE = 300000; // id призовых NFT лотереи (скрытые, не выпадают из игр)
 const GROWTH = 0.18;
 const MAX_CRASH = 1000;
@@ -173,24 +174,35 @@ async function fetchNftInfo(link) {
   return info;
 }
 
-async function lotteryCreate({ link, ticketPrice, maxPlayers }) {
+async function lotteryCreate({ link, ticketPrice, maxPlayers, nftPrice }) {
   const price = Math.floor(Number(ticketPrice));
   const max = Math.floor(Number(maxPlayers));
   if (!(price >= 1 && price <= 100000)) throw new Error('Цена билета от 1 до 100000 ★');
   if (!(max >= 2 && max <= 10000)) throw new Error('Участников от 2 до 10000');
+  const nftVal = Math.floor(Number(nftPrice));
+  if (!(nftVal >= 1 && nftVal <= 100000000)) throw new Error('Цена NFT от 1 до 100000000 ★');
   const info = await fetchNftInfo(link);
-  const pot = price * max;
+  const pot = nftVal;
   return D.tx(() => {
-    const r = D.db.prepare(`INSERT INTO lotteries (link, name, model, backdrop, symbol, img, ticket_price, max_players, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(info.url, info.name, info.model, info.backdrop, info.symbol, info.img, price, max, D.now());
+    const r = D.db.prepare(`INSERT INTO lotteries (link, name, model, backdrop, symbol, img, ticket_price, max_players, created_at, nft_price)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(info.url, info.name, info.model, info.backdrop, info.symbol, info.img, price, max, D.now(), nftVal);
     const id = Number(r.lastInsertRowid);
     // призовой NFT: скрытый, чтобы не выпадал из кейсов и бонусов
     const giftId = LOT_BASE + id;
-    D.catalog.push({ id: giftId, name: info.name, price: pot, status: 'Лотерея', note: 'NFT-лотерея', img: info.img, hidden: true });
+    D.catalog.push({ id: giftId, name: info.name, price: nftVal, status: 'Лотерея', note: 'NFT-лотерея', img: info.img, hidden: true });
     D.db.prepare('UPDATE lotteries SET gift_id = ? WHERE id = ?').run(giftId, id);
     return { id, name: info.name, model: info.model, backdrop: info.backdrop, symbol: info.symbol, pot, url: info.url };
   });
 }
+
+// После перезапуска каталог в памяти пуст — возвращаем призовые NFT из базы
+function reloadLotteryPrizes() {
+  for (const l of D.db.prepare('SELECT * FROM lotteries WHERE gift_id IS NOT NULL').all()) {
+    if (D.catalog.find((n) => n.id === l.gift_id)) continue;
+    D.catalog.push({ id: l.gift_id, name: l.name, price: l.nft_price || l.ticket_price * l.max_players, status: 'Лотерея', note: 'NFT-лотерея', img: l.img, hidden: true });
+  }
+}
+reloadLotteryPrizes();
 
 function drawWinner(l) {
   const rows = D.db.prepare('SELECT tg_id, count FROM lottery_tickets WHERE lottery_id = ?').all(l.id);
