@@ -147,9 +147,8 @@ app.post('/api/deposit/invoice', auth, h(async (req) => {
   return { url };
 }));
 
-app.post('/api/withdraw', auth, h((req) => ({
-  balance: D.requestStarsWithdraw(req.tgId, req.body.amount),
-})));
+// Вывод звёздами отключён (вывод только NFT)
+app.post('/api/withdraw', auth, h(() => { throw new Error('Вывод звёздами отключён'); }));
 
 app.post('/api/nft/sell', auth, h((req) => ({ price: D.sellNft(req.tgId, req.body.uid), balance: D.getBalance(req.tgId) })));
 app.post('/api/nft/withdraw', auth, h((req) => { D.requestNftWithdraw(req.tgId, req.body.uid); return { ok: true }; }));

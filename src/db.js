@@ -6,6 +6,14 @@ const fs = require('fs');
 const dbPath = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'casino.db');
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
+// Восстановление из бэкапа: бот кладёт файл <база>.restore и перезапускает процесс.
+// Здесь, до открытия базы, файл подменяет текущую базу.
+const RESTORE_PATH = dbPath + '.restore';
+if (fs.existsSync(RESTORE_PATH)) {
+  for (const suffix of ['-wal', '-shm']) fs.rmSync(dbPath + suffix, { force: true });
+  fs.renameSync(RESTORE_PATH, dbPath);
+}
+
 const db = new DatabaseSync(dbPath);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
@@ -409,6 +417,7 @@ function claimTask(tgId, taskId) {
 }
 
 module.exports = {
+  dbPath,
   db, tx, now,
   setReferrer, payReferralCut, referralStats,
   createTask, listTasks, getTask, claimTask,

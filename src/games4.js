@@ -191,6 +191,7 @@ async function lotteryCreate({ link, ticketPrice, maxPlayers, nftPrice }) {
     const giftId = LOT_BASE + id;
     D.catalog.push({ id: giftId, name: info.name, price: nftVal, status: 'Лотерея', note: 'NFT-лотерея', img: info.img, hidden: true });
     D.db.prepare('UPDATE lotteries SET gift_id = ? WHERE id = ?').run(giftId, id);
+    notify({ type: 'new', lottery: { id, name: info.name, price, max, pot } });
     return { id, name: info.name, model: info.model, backdrop: info.backdrop, symbol: info.symbol, pot, url: info.url };
   });
 }
@@ -204,6 +205,11 @@ function reloadLotteryPrizes() {
 }
 reloadLotteryPrizes();
 
+// Уведомления (новая лотерея / победитель) — колбэк ставит бот
+let notifier = null;
+function setNotifier(fn) { notifier = fn; }
+const notify = (ev) => { try { if (notifier) Promise.resolve(notifier(ev)).catch(() => { }); } catch (e) { /* бот не важен для игры */ } };
+
 function drawWinner(l) {
   const rows = D.db.prepare('SELECT tg_id, count FROM lottery_tickets WHERE lottery_id = ?').all(l.id);
   const total = rows.reduce((s, r) => s + r.count, 0);
@@ -212,6 +218,7 @@ function drawWinner(l) {
   for (const r of rows) { if (pick < r.count) { winner = r.tg_id; break; } pick -= r.count; }
   D.db.prepare("UPDATE lotteries SET status = 'drawn', winner_id = ? WHERE id = ?").run(winner, l.id);
   D.addNft(winner, l.gift_id, 'lottery:' + l.id);
+  notify({ type: 'win', winner, lottery: { id: l.id, name: l.name } });
   return winner;
 }
 
@@ -277,5 +284,5 @@ function lotteryList(tgId) {
 module.exports = {
   lotteryCancel, lotteryAdminList,
   aviatorStart, aviatorFinish, aviatorState, aviatorHistory, simulate, genCourse,
-  parseNftLink, fetchNftInfo, lotteryCreate, lotteryBuy, lotteryList, LOT_BASE,
+  parseNftLink, fetchNftInfo, lotteryCreate, lotteryBuy, lotteryList, LOT_BASE, setNotifier,
 };

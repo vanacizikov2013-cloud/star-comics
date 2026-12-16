@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const D = require('./db');
 const AX = require('./admin_ext');
 const G4 = require('./games4');
+const BK = require('./backup');
 
 const SKINS = ['classic', 'cyber', 'sakura', 'ice', 'cosmos', 'berry'];
 const GAMES = ['upgrade', 'mines', 'coin', 'eggs', 'rocket', 'pvp', 'wheel', 'chicken', 'penalty', 'case', 'advent'];
@@ -74,6 +75,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       [{ text: '🧸 Добавить подарок', callback_data: 'adm:gift' }, { text: '🧸 Список подарков', callback_data: 'adm:giftlist' }],
       [{ text: '📦 Кейсы: вкл/выкл', callback_data: 'adm:caselist' }, { text: '🎟 Промокоды: список', callback_data: 'adm:promolist' }],
       [{ text: '📊 Статистика', callback_data: 'adm:stats' }, { text: '👤 Игрок', callback_data: 'adm:user' }],
+      [{ text: '💾 Скачать базу', callback_data: 'adm:dbdl' }, { text: '♻️ Восстановить базу', callback_data: 'adm:dbup' }],
     ],
   });
   const cancelKb = () => ({ inline_keyboard: [[{ text: '✖ Отмена', callback_data: 'adm:cancel' }]] });
@@ -90,6 +92,22 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       `Привет, <b>${name}</b>! 👋\n\nДобро пожаловать в <b>STAR COMICS</b> 🎁\nОткрывай кейсы, играй в мини-игры и выигрывай НФТ и звёзды.`,
       { reply_markup: mainKb() });
   }
+
+  // Уведомления лотерей: всем — о новой, победителю — лично
+  G4.setNotifier(async (ev) => {
+    if (ev.type === 'win') {
+      const l = ev.lottery;
+      return send(ev.winner, `🎉 Ты выиграл NFT «${plain(l.name || 'NFT')}» в лотерее №${l.id}! Он уже в инвентаре: посмотреть и вывести можно в профиле (после холда).`).catch(() => { });
+    }
+    if (ev.type === 'new') {
+      const l = ev.lottery;
+      const text = `🎰 Новая NFT-лотерея №${l.id}: «${plain(l.name || 'NFT')}»\nБилет ${l.price} ★, мест ${l.max}. Заходи в приложение и участвуй!`;
+      for (const uid of D.allUserIds()) {
+        await send(uid, text).catch(() => { });
+        await new Promise((r) => setTimeout(r, throttleMs));
+      }
+    }
+  });
 
   // ---------- админ-панель ----------
   async function showAdmin(chatId) {
@@ -149,6 +167,14 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         } catch (e) {
           return send(chatId, 'Не получилось создать: ' + e.message, { reply_markup: adminKb() });
         }
+      }
+      case 'db_upload': {
+        if (!msg.document) return send(chatId, 'Пришли именно файл (.db), не текст.', { reply_markup: cancelKb() });
+        if (msg.document.file_size && msg.document.file_size > 50 * 1024 * 1024) return send(chatId, 'Файл слишком большой.', { reply_markup: cancelKb() });
+        st.data.fileId = msg.document.file_id; st.step = 'db_confirm';
+        return send(chatId, 'Заменить текущую базу этим файлом? Отменить уже нельзя, сделай бэкап перед этим.', { reply_markup: { inline_keyboard: [
+          [{ text: '✅ Да, заменить', callback_data: 'db:ok' }], [{ text: '❌ Отмена', callback_data: 'adm:cancel' }],
+        ] } });
       }
       case 'usr_id': {
         const id = Math.floor(parseNumber(text));
@@ -358,6 +384,40 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
     const ack = () => api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
     await ack();
     if (data === 'adm:cancel') { dialogs.delete(chatId); return send(chatId, 'Отменено.', { reply_markup: adminKb() }); }
+    if (data === 'adm:dbdl') {
+      try {
+        const { buf, name } = BK.makeBackup();
+        const fd = new FormData();
+        fd.append('chat_id', String(chatId));
+        fd.append('caption', 'Бэкап базы. Перед обновлением скачай, после обновления пришли этот файл через «♻️ Восстановить базу».');
+        fd.append('document', new Blob([buf]), name);
+        const r = await fetchImpl(`https://api.telegram.org/bot${token}/sendDocument`, { method: 'POST', body: fd });
+        const j = await r.json();
+        if (!j.ok) throw new Error(j.description);
+        return;
+      } catch (e) { return send(chatId, 'Не получилось сделать бэкап: ' + e.message, { reply_markup: adminKb() }); }
+    }
+    if (data === 'adm:dbup') {
+      await startDialog(chatId, 'db_upload');
+      return send(chatId, 'Пришли файл базы (.db) из бэкапа. Текущая база будет заменена, сервер перезапустится.', { reply_markup: cancelKb() });
+    }
+    if (data === 'db:ok') {
+      const st = dialogs.get(chatId);
+      if (!st || st.step !== 'db_confirm' || !st.data.fileId) return send(chatId, 'Сначала пришли файл базы.', { reply_markup: adminKb() });
+      try {
+        const info = await api('getFile', { file_id: st.data.fileId });
+        const r = await fetchImpl(`https://api.telegram.org/file/bot${token}/${info.file_path}`);
+        if (!r.ok) throw new Error('не скачался файл из Telegram');
+        BK.stageRestore(Buffer.from(await r.arrayBuffer()));
+        dialogs.delete(chatId);
+        await send(chatId, '✅ База заменена. Перезапускаю сервер, это займёт около минуты.');
+        setTimeout(() => process.exit(0), 1500);
+        return;
+      } catch (e) {
+        dialogs.delete(chatId);
+        return send(chatId, 'Не получилось восстановить: ' + e.message, { reply_markup: adminKb() });
+      }
+    }
     if (data === 'adm:gv') { await startDialog(chatId, 'gv_amount'); return send(chatId, 'Сколько ★ получит каждый, кто успеет (1–1000)?', { reply_markup: cancelKb() }); }
     if (data === 'adm:lbp') {
       await startDialog(chatId, 'lbp');
@@ -603,7 +663,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         try { text = `+${EX.claimGiveaway(Number(q.data.slice(3)), q.from.id)} ★ зачислено!`; } catch (e) { text = e.message; }
         return api('answerCallbackQuery', { callback_query_id: q.id, text, show_alert: true }).catch(() => { });
       }
-      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:') || q.data.startsWith('lc:')) {
+      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:') || q.data.startsWith('lc:') || q.data === 'db:ok') {
         if (!isAdmin(q.from.id)) return api('answerCallbackQuery', { callback_query_id: q.id, text: 'Нет доступа' }).catch(() => { });
         return onAdminCallback(q);
       }
