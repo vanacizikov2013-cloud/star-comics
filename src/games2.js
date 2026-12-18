@@ -198,10 +198,10 @@ function chickenHop(tgId, gameId) {
       D.db.prepare('UPDATE games SET state = ? WHERE id = ?').run(JSON.stringify(state), g.id);
       return { result: 'safe', lane: state.lane, finished: false, mults: CHICKEN_MULTS };
     }
+    // Щит: машину убивает молот, курица остаётся на полосе, где её должна была сбить машина.
     if (state.shield) {
-      // ангел спасает и переносит через полосу дальше
       state.shield = false;
-      state.lane = Math.min(8, next + 1);
+      state.lane = next;
       const finished = state.lane >= 8;
       if (finished) {
         const payout = floor(g.bet * CHICKEN_MULTS[8]);
