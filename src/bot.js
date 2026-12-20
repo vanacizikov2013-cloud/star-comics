@@ -105,6 +105,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       [{ text: '🧸 Добавить подарок', callback_data: 'adm:gift' }, { text: '🧸 Список подарков', callback_data: 'adm:giftlist' }],
       [{ text: '📦 Кейсы: вкл/выкл', callback_data: 'adm:caselist' }, { text: '🎟 Промокоды: список', callback_data: 'adm:promolist' }],
       [{ text: '📊 Статистика', callback_data: 'adm:stats' }, { text: '👤 Игрок', callback_data: 'adm:user' }],
+      [{ text: '🔎 Найти игрока (ID для бана)', callback_data: 'adm:find' }],
       [{ text: '💾 Скачать базу', callback_data: 'adm:dbdl' }, { text: '♻️ Восстановить базу', callback_data: 'adm:dbup' }],
     ],
   });
@@ -205,6 +206,18 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         return send(chatId, 'Заменить текущую базу этим файлом? Отменить уже нельзя, сделай бэкап перед этим.', { reply_markup: { inline_keyboard: [
           [{ text: '✅ Да, заменить', callback_data: 'db:ok' }], [{ text: '❌ Отмена', callback_data: 'adm:cancel' }],
         ] } });
+      }
+      case 'find_user': {
+        const q = String(text || '').trim().replace(/^@/, '');
+        if (!q) return send(chatId, 'Напиши @username, имя или ID.', { reply_markup: cancelKb() });
+        const rows = D.db.prepare(`SELECT tg_id, username, first_name, banned FROM users
+          WHERE username LIKE ? OR first_name LIKE ? OR CAST(tg_id AS TEXT) = ? ORDER BY created_at DESC LIMIT 10`)
+          .all(`%${q}%`, `%${q}%`, q);
+        dialogs.delete(chatId);
+        if (!rows.length) return send(chatId, 'Никого не нашёл. Попробуй другой @username или имя.', { reply_markup: adminKb() });
+        const kb = rows.map((r) => [{ text: `${r.username ? '@' + r.username : (r.first_name || 'без имени')} · ${r.tg_id}${r.banned ? ' 🚫' : ''}`, callback_data: `usr:open:${r.tg_id}` }]);
+        kb.push([{ text: '✖ Назад', callback_data: 'adm:cancel' }]);
+        return send(chatId, 'Нашёл (нажми, чтобы открыть карточку и забанить):', { reply_markup: { inline_keyboard: kb } });
       }
       case 'usr_id': {
         const id = Math.floor(parseNumber(text));
@@ -591,7 +604,9 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         `<b>Прибыль казино: ${x.houseProfit} ★</b>`,
       ].join('\n'), { reply_markup: adminKb() });
     }
+    if (data === 'adm:find') { await startDialog(chatId, 'find_user'); return send(chatId, 'Напиши @username, имя или Telegram ID игрока:', { reply_markup: cancelKb() }); }
     if (data === 'adm:user') { await startDialog(chatId, 'usr_id'); return send(chatId, 'Telegram ID игрока (число):', { reply_markup: cancelKb() }); }
+    if (data.startsWith('usr:open:')) return showUser(chatId, Number(data.split(':')[2]));
     if (data.startsWith('usr:')) {
       const [, action, idStr] = data.split(':');
       const uid = Number(idStr);
@@ -800,6 +815,12 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
     ] }).catch(() => { });
     // username бота нужен для реферальной ссылки; сохраняем, если не задан в Render
     try { const me = await api('getMe'); if (me && me.username) process.env.BOT_USERNAME = me.username; } catch (e) { /* не критично */ }
+    // сообщаем админу о старте: было ли применено восстановление и сколько пользователей в базе
+    try {
+      const n = D.db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+      const info = `${D.restored ? '♻️ Восстановление базы применено' : 'Запуск без восстановления'}\nПуть: ${D.dbPath}\nПользователей в базе: ${n}`;
+      send(adminId, info).catch(() => { });
+    } catch (e) { /* не критично */ }
     (async () => {
       while (running) {
         try { await pollOnce(); } catch (e) { log.error('poll error', e.message); await new Promise((r) => setTimeout(r, 3000)); }

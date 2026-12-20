@@ -9,9 +9,11 @@ fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 // Восстановление из бэкапа: бот кладёт файл <база>.restore и перезапускает процесс.
 // Здесь, до открытия базы, файл подменяет текущую базу.
 const RESTORE_PATH = dbPath + '.restore';
+let restored = false;
 if (fs.existsSync(RESTORE_PATH)) {
   for (const suffix of ['-wal', '-shm']) fs.rmSync(dbPath + suffix, { force: true });
   fs.renameSync(RESTORE_PATH, dbPath);
+  restored = true;
 }
 
 const db = new DatabaseSync(dbPath);
@@ -417,7 +419,7 @@ function claimTask(tgId, taskId) {
 }
 
 module.exports = {
-  dbPath,
+  dbPath, restored,
   db, tx, now,
   setReferrer, payReferralCut, referralStats,
   createTask, listTasks, getTask, claimTask,
