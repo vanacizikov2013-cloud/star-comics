@@ -631,9 +631,10 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       }
       if (data.startsWith('mc:nft:')) {
         const id = data.slice(7);
-        const nft = D.nftById(id);
+        // callback даёт строку, а id в каталоге может быть числом: сравниваем как строки и берём исходный id
+        const nft = D.catalog.find((n) => String(n.id) === id && !n.hidden);
         if (!nft) return send(chatId, 'Такого NFT нет.', { reply_markup: manualKb() });
-        d.pending = { type: 'nft', nftId: id }; st.step = 'case_pct';
+        d.pending = { type: 'nft', nftId: nft.id }; st.step = 'case_pct';
         return send(chatId, `Какой процент шанса у «${nft.name}»? (число, например 5)`, { reply_markup: cancelKb() });
       }
       if (data === 'mc:stars') {
