@@ -3,6 +3,7 @@
 // кладётся рядом как <база>.restore и применяется при следующем старте (см. db.js).
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 const D = require('./db');
 
@@ -12,9 +13,10 @@ function makeBackup() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const out = path.join(path.dirname(D.dbPath), `backup-${stamp}.db`);
   D.db.exec(`VACUUM INTO '${out.replace(/'/g, "''")}'`);
-  const buf = fs.readFileSync(out);
+  const raw = fs.readFileSync(out);
   fs.rmSync(out, { force: true });
-  return { buf, name: `star-comics-backup-${stamp}.db` };
+  // сжимаем: Telegram не даёт боту скачивать файлы больше 20 МБ, а сжатая база обычно намного меньше
+  return { buf: zlib.gzipSync(raw, { level: 9 }), name: `star-comics-backup-${stamp}.db.gz` };
 }
 
 // Проверяем, что это SQLite-база с нужными таблицами
@@ -33,6 +35,7 @@ function checkBuffer(buf) {
 }
 
 function stageRestore(buf) {
+  if (buf && buf[0] === 0x1f && buf[1] === 0x8b) buf = zlib.gunzipSync(buf); // .db.gz
   checkBuffer(buf);
   fs.writeFileSync(RESTORE_PATH, buf);
 }

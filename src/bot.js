@@ -200,7 +200,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       }
       case 'db_upload': {
         if (!msg.document) return send(chatId, 'Пришли именно файл (.db), не текст.', { reply_markup: cancelKb() });
-        if (msg.document.file_size && msg.document.file_size > 50 * 1024 * 1024) return send(chatId, 'Файл слишком большой.', { reply_markup: cancelKb() });
+        if (msg.document.file_size && msg.document.file_size > 20 * 1024 * 1024) return send(chatId, 'Файл больше 20 МБ: Telegram не даёт боту его скачать. Сними бэкап заново (он теперь сжатый .db.gz).', { reply_markup: cancelKb() });
         st.data.fileId = msg.document.file_id; st.step = 'db_confirm';
         return send(chatId, 'Заменить текущую базу этим файлом? Отменить уже нельзя, сделай бэкап перед этим.', { reply_markup: { inline_keyboard: [
           [{ text: '✅ Да, заменить', callback_data: 'db:ok' }], [{ text: '❌ Отмена', callback_data: 'adm:cancel' }],
@@ -454,19 +454,22 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
     }
     if (data === 'adm:dbup') {
       await startDialog(chatId, 'db_upload');
-      return send(chatId, 'Пришли файл базы (.db) из бэкапа. Текущая база будет заменена, сервер перезапустится.', { reply_markup: cancelKb() });
+      return send(chatId, 'Пришли файл базы (.db или .db.gz) из бэкапа. Текущая база будет заменена, сервер перезапустится.', { reply_markup: cancelKb() });
     }
     if (data === 'db:ok') {
       const st = dialogs.get(chatId);
       if (!st || st.step !== 'db_confirm' || !st.data.fileId) return send(chatId, 'Сначала пришли файл базы.', { reply_markup: adminKb() });
       try {
-        const info = await api('getFile', { file_id: st.data.fileId });
+        const info = await api('getFile', { file_id: st.data.fileId }).catch((err) => {
+          throw new Error(/too big/i.test(err.message) ? 'файл больше 20 МБ, Telegram не отдаёт такие боту' : err.message);
+        });
         const r = await fetchImpl(`https://api.telegram.org/file/bot${token}/${info.file_path}`);
         if (!r.ok) throw new Error('не скачался файл из Telegram');
         BK.stageRestore(Buffer.from(await r.arrayBuffer()));
         dialogs.delete(chatId);
-        await send(chatId, '✅ База заменена. Перезапускаю сервер, это займёт около минуты.');
-        setTimeout(() => process.exit(0), 1500);
+        await send(chatId, '✅ База заменена. Перезапускаю сервер, это займёт около минуты. Если через 3–5 минут бот не ответит, в Render нажми Manual Deploy → Restart service.');
+        // код 1, а не 0: Render перезапускает сервис только после аварийного выхода
+        setTimeout(() => process.exit(1), 1500);
         return;
       } catch (e) {
         dialogs.delete(chatId);
