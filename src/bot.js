@@ -7,13 +7,43 @@ const G4 = require('./games4');
 const BK = require('./backup');
 
 const SKINS = ['classic', 'cyber', 'sakura', 'ice', 'cosmos', 'berry'];
-const GAMES = ['upgrade', 'mines', 'coin', 'eggs', 'rocket', 'pvp', 'wheel', 'chicken', 'penalty', 'case', 'advent'];
+const GAMES = ['upgrade', 'mines', 'coin', 'eggs', 'rocket', 'pvp', 'wheel', 'penalty', 'case', 'advent'];
 const GAME_NAMES = {
   upgrade: 'Апгрейд', mines: 'Мины', coin: 'Монетка', eggs: 'Яйца', rocket: 'Ракетка',
   pvp: 'Арена', wheel: 'Колесо', chicken: 'Чикен-роуд', penalty: 'Пенальти', case: 'Кейсы', advent: 'Адвент',
 };
 
 // Сборка призов кейса: звёзды + NFT, веса подбираются так, чтобы ожидаемый возврат был равен price * RTP
+// Ручной набор призов: кнопки. d.picks = [{type, nftId|amount, weight(%)}]
+function manualSummary(d) {
+  const lines = d.picks.map((p) => (p.type === 'stars'
+    ? `• ${p.amount} ★ — ${p.weight}%`
+    : `• ${D.nftById(p.nftId).name} (${D.nftById(p.nftId).price} ★) — ${p.weight}%`));
+  const total = d.picks.reduce((t, p) => t + p.weight, 0);
+  return `Призы кейса (${total}% из 100%):\n${lines.join('\n') || '— пока пусто —'}\n\nВыбери NFT или «+ Звёзды», потом процент шанса.`;
+}
+const MC_PAGE = 40;
+function manualKb(page = 0) {
+  const rows = [];
+  const nfts = D.catalog.filter((n) => !n.hidden);
+  const pages = Math.max(1, Math.ceil(nfts.length / MC_PAGE));
+  page = Math.min(Math.max(0, page), pages - 1);
+  const part = nfts.slice(page * MC_PAGE, page * MC_PAGE + MC_PAGE);
+  for (let i = 0; i < part.length; i += 2) {
+    rows.push(part.slice(i, i + 2).map((n) => ({ text: `${n.name} · ${n.price}★`, callback_data: `mc:nft:${n.id}` })));
+  }
+  if (pages > 1) {
+    const nav = [];
+    if (page > 0) nav.push({ text: '◀', callback_data: `mc:pg:${page - 1}` });
+    nav.push({ text: `${page + 1}/${pages}`, callback_data: `mc:pg:${page}` });
+    if (page < pages - 1) nav.push({ text: '▶', callback_data: `mc:pg:${page + 1}` });
+    rows.push(nav);
+  }
+  rows.push([{ text: '➕ Звёзды', callback_data: 'mc:stars' }]);
+  rows.push([{ text: '✅ Готово', callback_data: 'mc:done' }]);
+  rows.push([{ text: '✖ Отмена', callback_data: 'adm:cancel' }]);
+  return { inline_keyboard: rows };
+}
 function buildCaseItems(price, rtp) {
   const valueOf = (i) => (i.type === 'stars' ? i.amount : D.nftById(i.nftId).price);
   const items = [
@@ -241,9 +271,13 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         const n = Math.floor(parseNumber(text));
         if (!(n >= 10 && n <= 100000)) return send(chatId, 'Цена от 10 до 100000 ★.', { reply_markup: cancelKb() });
         d.price = n; st.step = 'case_rtp';
-        return send(chatId, 'RTP кейса в % (например 60). Отправь «-», чтобы взять настройку по умолчанию:', { reply_markup: cancelKb() });
+        return send(chatId, 'RTP кейса в % (например 60). «-» — настройка по умолчанию, «ручной» — призы задаю сам:', { reply_markup: cancelKb() });
       }
       case 'case_rtp': {
+        if (text.toLowerCase() === 'ручной') {
+          d.manual = true; d.picks = []; st.step = 'case_items';
+          return send(chatId, manualSummary(d), { reply_markup: manualKb() });
+        }
         let rtp = D.getRtp('case');
         if (text !== '-') {
           const n = parseNumber(text);
@@ -253,10 +287,31 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         d.rtp = rtp; st.step = 'case_photo';
         return send(chatId, 'Пришли фото кейса (или «-», без фото):', { reply_markup: cancelKb() });
       }
+      case 'case_items':
+        return send(chatId, 'Призы выбираются кнопками выше.', { reply_markup: manualKb() });
+      case 'case_stars_amt': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n > 0 && n <= 1000000)) return send(chatId, 'Сумма звёзд — целое число больше 0.', { reply_markup: cancelKb() });
+        d.pending.amount = n; st.step = 'case_pct';
+        return send(chatId, `Какой процент шанса у приза ${n} ★? (число, например 5)`, { reply_markup: cancelKb() });
+      }
+      case 'case_pct': {
+        const n = parseNumber(text);
+        if (!(n > 0 && n <= 100)) return send(chatId, 'Процент от 0 до 100.', { reply_markup: cancelKb() });
+        d.pending.weight = n;
+        const p = d.pending;
+        const name = p.type === 'stars' ? `${p.amount} ★` : D.nftById(p.nftId).name;
+        return send(chatId, `Добавить: ${name} — ${n}%?`, { reply_markup: { inline_keyboard: [
+          [{ text: '✅ Добавить', callback_data: 'mc:add' }],
+          [{ text: '✖ Отмена', callback_data: 'adm:cancel' }],
+        ] } });
+      }
       case 'case_photo': {
         if (msg.photo && msg.photo.length) d.img = msg.photo[msg.photo.length - 1].file_id;
         else if (text !== '-') return send(chatId, 'Пришли фото или «-».', { reply_markup: cancelKb() });
-        const built = buildCaseItems(d.price, d.rtp);
+        const built = d.manual
+          ? { items: d.items, ev: d.rtp * d.price, exact: true }
+          : buildCaseItems(d.price, d.rtp);
         d.items = built.items;
         st.step = 'case_confirm';
         const lines = built.items.map((i) => (i.type === 'stars'
@@ -264,7 +319,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
           : `• ${D.nftById(i.nftId).name} (${D.nftById(i.nftId).price} ★) — шанс ${i.weight}`));
         return send(chatId,
           `<b>${d.name}</b>\nЦена: ${d.price} ★\nRTP: ${(d.rtp * 100).toFixed(1)}%\n` +
-          `Призы (бот собрал сам):\n${lines.join('\n')}\n\n` +
+          `${d.manual ? 'Призы (заданы вручную)' : 'Призы (бот собрал сам)'}:\n${lines.join('\n')}\n\n` +
           `Ожидаемый возврат: ${built.ev.toFixed(0)} ★ ${built.exact ? '' : '(выше заданного RTP, подними цену)'}`,
           { reply_markup: { inline_keyboard: [
             [{ text: '✅ Создать кейс', callback_data: 'case:ok' }],
@@ -549,6 +604,42 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       return;
     }
     if (data === 'adm:case') { await startDialog(chatId, 'case_name'); return send(chatId, 'Название кейса:', { reply_markup: cancelKb() }); }
+    if (data.startsWith('mc:')) {
+      const st = dialogs.get(chatId);
+      if (!st || !st.data || !st.data.manual) return send(chatId, 'Сессия создания кейса потеряна, начни заново.', { reply_markup: adminKb() });
+      const d = st.data;
+      if (data.startsWith('mc:pg:')) {
+        return api('editMessageReplyMarkup', { chat_id: chatId, message_id: q.message.message_id, reply_markup: manualKb(Number(data.slice(6))) }).catch(() => { });
+      }
+      if (data.startsWith('mc:nft:')) {
+        const id = data.slice(7);
+        const nft = D.nftById(id);
+        if (!nft) return send(chatId, 'Такого NFT нет.', { reply_markup: manualKb() });
+        d.pending = { type: 'nft', nftId: id }; st.step = 'case_pct';
+        return send(chatId, `Какой процент шанса у «${nft.name}»? (число, например 5)`, { reply_markup: cancelKb() });
+      }
+      if (data === 'mc:stars') {
+        d.pending = { type: 'stars' }; st.step = 'case_stars_amt';
+        return send(chatId, 'Сколько звёзд в призе?', { reply_markup: cancelKb() });
+      }
+      if (data === 'mc:add') {
+        if (!d.pending || d.pending.weight == null) return;
+        d.picks.push(d.pending); d.pending = null; st.step = 'case_items';
+        return send(chatId, manualSummary(d), { reply_markup: manualKb() });
+      }
+      if (data === 'mc:done') {
+        const total = d.picks.reduce((t, p) => t + p.weight, 0);
+        if (!d.picks.length || Math.abs(total - 100) > 0.01) {
+          return send(chatId, `Сейчас ${total}%. Сумма шансов должна быть ровно 100%.`, { reply_markup: manualKb() });
+        }
+        const valueOf = (p) => (p.type === 'stars' ? p.amount : D.nftById(p.nftId).price);
+        const ev = d.picks.reduce((t, p) => t + (p.weight / 100) * valueOf(p), 0);
+        d.items = d.picks.map((p) => ({ ...p, weight: p.weight }));
+        d.rtp = ev / d.price; st.step = 'case_photo';
+        return send(chatId, `Ожидаемый возврат: ${ev.toFixed(0)} ★ · RTP ${(d.rtp * 100).toFixed(1)}%\nПришли фото кейса (или «-», без фото):`, { reply_markup: cancelKb() });
+      }
+      return;
+    }
     if (data === 'case:ok') {
       const st = dialogs.get(chatId);
       if (!st || st.step !== 'case_confirm') return;
@@ -663,7 +754,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         try { text = `+${EX.claimGiveaway(Number(q.data.slice(3)), q.from.id)} ★ зачислено!`; } catch (e) { text = e.message; }
         return api('answerCallbackQuery', { callback_query_id: q.id, text, show_alert: true }).catch(() => { });
       }
-      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:') || q.data.startsWith('lc:') || q.data === 'db:ok') {
+      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mc:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:') || q.data.startsWith('lc:') || q.data === 'db:ok') {
         if (!isAdmin(q.from.id)) return api('answerCallbackQuery', { callback_query_id: q.id, text: 'Нет доступа' }).catch(() => { });
         return onAdminCallback(q);
       }
