@@ -72,9 +72,8 @@ function tick() {
       const players = roomPlayers(r.id);
       const age = D.now() - r.created_at;
       if (players.length >= MAX_PLAYERS || (players.length >= 2 && age >= ROOM_MS)) return resolveRoom(r, players);
-      if (players.length === 0 || (players.length === 1 && age >= WAIT_MS)) {
-        for (const p of players) D.credit(p.tg_id, p.bet, 'arena_refund');
-        db.prepare('DELETE FROM arena_players WHERE room_id = ?').run(r.id);
+      // одинокого игрока НЕ возвращаем по таймеру: ждёт соперника (отменить может сам кнопкой)
+      if (players.length === 0) {
         db.prepare("UPDATE arena_rooms SET status = 'cancelled' WHERE id = ?").run(r.id);
       }
     });

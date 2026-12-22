@@ -205,6 +205,22 @@ function reloadLotteryPrizes() {
 }
 reloadLotteryPrizes();
 
+// Картинки призовых NFT берём со страницы t.me/nft/... Ссылки на картинки со временем устаревают,
+// поэтому периодически заново достаём og:image и обновляем базу и каталог. Если не вышло — оставляем старую.
+async function refreshLotteryImages() {
+  for (const l of D.db.prepare('SELECT * FROM lotteries WHERE link IS NOT NULL').all()) {
+    try {
+      const info = await fetchNftInfo(l.link);
+      if (!info || !info.img || info.img === l.img) continue;
+      D.db.prepare('UPDATE lotteries SET img = ? WHERE id = ?').run(info.img, l.id);
+      const cat = D.catalog.find((n) => n.id === l.gift_id);
+      if (cat) cat.img = info.img;
+    } catch (e) { /* пропускаем, старая картинка остаётся */ }
+  }
+}
+setTimeout(() => { refreshLotteryImages().catch(() => {}); }, 20000);
+setInterval(() => { refreshLotteryImages().catch(() => {}); }, 6 * 60 * 60 * 1000).unref();
+
 // Уведомления (новая лотерея / победитель) — колбэк ставит бот
 let notifier = null;
 function setNotifier(fn) { notifier = fn; }
