@@ -89,7 +89,7 @@ function openRoomOf(tgId) {
 function join(tgId, betRaw) {
   tick();
   const bet = Math.floor(Number(betRaw));
-  if (!(bet >= 10 && bet <= 100000)) throw new Error('Ставка от 10 до 100000 ★');
+  if (!(bet >= 1 && bet <= 100000)) throw new Error('Ставка от 1 до 100000 ★');
   D.tx(() => {
     if (openRoomOf(tgId)) throw new Error('Ты уже в арене, дождись результата или отмени поиск');
     D.debit(tgId, bet, 'bet:arena');

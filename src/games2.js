@@ -276,11 +276,15 @@ function normalChance(value, target) {
   return Math.max(0, Math.min(0.85, (value / target.price) * (D.getRtp('upgrade') - BONUS_EV)));
 }
 function streakHitChance() { return BONUS_P; }
-function upgradeStreakStart(tgId, { mode, stake, uid, targetNftId }) {
+function upgradeStreakStart(tgId, { mode, stake, uid, targetNftId, reward: rewardIn, mult: multIn }) {
   return D.tx(() => {
     if (activeGame(tgId, 'upgrade')) throw new Error('Сначала заверши текущий стрик');
     const target = targetNftId ? D.nftById(Number(targetNftId)) : null;
     if (targetNftId && (!target || target.price == null)) throw new Error('Цель не найдена');
+    // награда: NFT-цель или звёзды (ставка × множитель)
+    const reward = rewardIn === 'stars' ? 'stars' : 'nft';
+    const mult = Number(multIn);
+    if (reward === 'stars' && ![1.5, 2, 3, 5, 10].includes(mult)) throw new Error('Множитель не подходит');
     let value, usedUid = null;
     if (mode === 'nft') {
       const item = D.lockNftForBet(tgId, uid);
@@ -291,7 +295,7 @@ function upgradeStreakStart(tgId, { mode, stake, uid, targetNftId }) {
       if (!(value >= 20)) throw new Error('Ставка от 20 ★');
       D.debit(tgId, value, 'bet:upgrade');
     }
-    const pWin = normalChance(value, target);
+    const pWin = reward === 'stars' ? normalChance(value, { price: value * mult }) : normalChance(value, target);
     const roll = randf();
     if (usedUid) D.db.prepare("UPDATE inventory SET status = 'burned' WHERE uid = ?").run(usedUid);
 
@@ -302,6 +306,12 @@ function upgradeStreakStart(tgId, { mode, stake, uid, targetNftId }) {
       return { kind: 'bonus', hit: true, gameId: Number(r.lastInsertRowid), value: cur, laps: 1, balance: D.getBalance(tgId) };
     }
     if (roll < BONUS_P + pWin) {
+      if (reward === 'stars') {
+        const payout = floor(value * mult);
+        D.credit(tgId, payout, 'win:upgrade');
+        logGame(tgId, 'upgrade', value, { mode, reward: 'stars', mult, streak: false }, payout, 'won');
+        return { kind: 'win', hit: true, reward: 'stars', value: payout, balance: D.getBalance(tgId) };
+      }
       const prizeUid = D.addNft(tgId, target.id, 'upgrade');
       logGame(tgId, 'upgrade', value, { target: target.id, streak: false }, target.price, 'won');
       return { kind: 'win', hit: true, value: target.price, targetNftId: target.id, prizeUid, balance: D.getBalance(tgId) };

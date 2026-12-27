@@ -4,7 +4,7 @@ const D = require('./db');
 
 const rnd = (n) => crypto.randomInt(0, n); // 0..n-1, криптостойко
 const floor2 = (x) => Math.floor(x * 100) / 100;
-const MIN_BET = 10;
+const MIN_BET = 1;
 const MAX_BET = 1000000;
 
 function checkBet(bet) {
@@ -259,10 +259,14 @@ function openCase(tgId, caseId) {
   return D.tx(() => {
     const c = D.getCase(Number(caseId));
     if (!c) throw new Error('Кейс не найден');
-    D.debit(tgId, c.price, `case:${c.id}`);
+    // промокод на бесплатное открытие: билет вместо списания цены
+    if (!D.useCaseTicket(tgId, c.id)) D.debit(tgId, c.price, `case:${c.id}`);
     const it = rollWeighted(c.items);
     let prize;
-    if (it.type === 'stars') {
+    if (it.type === 'bonus') {
+      D.bonusAdd(tgId, it.amount, `bonus-win:case:${c.id}`);
+      prize = { type: 'bonus', amount: it.amount };
+    } else if (it.type === 'stars') {
       D.credit(tgId, it.amount, `win:case:${c.id}`);
       prize = { type: 'stars', amount: it.amount };
     } else {

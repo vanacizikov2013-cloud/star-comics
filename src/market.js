@@ -47,7 +47,6 @@ function buy(tgId, coinId, starsRaw) {
   const stars = Math.floor(Number(starsRaw));
   if (!(stars >= MIN_STARS)) throw new Error(`Минимум ${MIN_STARS} ★`);
   return D.tx(() => {
-    if (D.db.prepare('SELECT banned FROM users WHERE tg_id = ?').get(tgId)?.banned) throw new Error('Аккаунт заблокирован');
     const c = coinRow(coinId);
     if (hourTurnover(tgId) + stars > hourLimit()) throw new Error(`Лимит оборота за час: ${hourLimit()} ★`);
     const fee = Math.floor(stars * FEE);
@@ -70,7 +69,6 @@ function sell(tgId, coinId, unitsRaw) {
   const units = Math.floor(Number(unitsRaw));
   if (!(units >= 1)) throw new Error('Укажи количество');
   return D.tx(() => {
-    if (D.db.prepare('SELECT banned FROM users WHERE tg_id = ?').get(tgId)?.banned) throw new Error('Аккаунт заблокирован');
     const c = coinRow(coinId);
     const h = D.db.prepare('SELECT units, cost FROM market_holdings WHERE tg_id = ? AND coin = ?').get(tgId, coinId);
     if (!h || h.units < units) throw new Error('Недостаточно монет в портфеле');

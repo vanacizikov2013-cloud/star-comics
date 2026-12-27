@@ -84,34 +84,126 @@ function leaderboard(period = 'week', limit = 20) {
   return db.prepare(`
     SELECT g.tg_id AS id, u.first_name AS name, u.username, u.avatar, u.title, SUM(g.payout) AS won
     FROM games g JOIN users u ON u.tg_id = g.tg_id
-    WHERE g.created_at >= ? AND g.payout > 0 AND u.banned = 0
+    WHERE g.created_at >= ? AND g.payout > 0
     GROUP BY g.tg_id ORDER BY won DESC LIMIT ?`).all(since, limit)
     .map((r, i) => ({ place: i + 1, ...r, name: r.name || r.username || 'Игрок' }));
 }
 
-// ---------- призы за топ-3 недели (задаёт админ в боте) ----------
+// ---------- топы недели: депозиты, рефералы, ставки ----------
+const TOP_KINDS = ['deposit', 'refs', 'bets', 'bonus'];
+const TOP_TITLES = { deposit: 'Топ по депозитам', refs: 'Топ по рефералам', bets: 'Топ по ставкам', bonus: 'Топ по бонусным ставкам' };
+// Киевское время: неделя с понедельника 00:00 до воскресенья 23:59
+function kyivParts(t) {
+  const f = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' });
+  const p = {};
+  for (const x of f.formatToParts(new Date(t))) p[x.type] = x.value;
+  return p;
+}
+function kyivOffsetMs(t) {
+  const p = kyivParts(t);
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - (t - (t % 60000));
+}
+const WD = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
+function weekBounds(t = Date.now()) {
+  const p = kyivParts(t);
+  const dIdx = WD[p.weekday];
+  const midnightUtc = Date.UTC(+p.year, +p.month - 1, +p.day - dIdx);
+  const start = midnightUtc - kyivOffsetMs(t);
+  const sp = kyivParts(start);
+  const key = `${sp.year}-${sp.month}-${sp.day}`;
+  return { start, end: start + WEEK_MS, key };
+}
+// Запрос по каждой категории: возвращает (id, value) за период
+function topSql(kind) {
+  if (kind === 'deposit') return "SELECT l.tg_id AS id, SUM(l.delta) AS value FROM ledger l WHERE l.reason LIKE 'deposit:%' AND l.created_at >= ? AND l.created_at < ? GROUP BY l.tg_id";
+  if (kind === 'bets') return "SELECT l.tg_id AS id, SUM(-l.delta) AS value FROM ledger l WHERE l.reason LIKE 'bet:%' AND l.delta < 0 AND l.created_at >= ? AND l.created_at < ? GROUP BY l.tg_id";
+  if (kind === 'bonus') return "SELECT l.tg_id AS id, SUM(-l.delta) AS value FROM ledger l WHERE l.reason LIKE 'bonus-bet:%' AND l.delta < 0 AND l.created_at >= ? AND l.created_at < ? GROUP BY l.tg_id";
+  if (kind === 'refs') return "SELECT u.referrer AS id, COUNT(*) AS value FROM users u WHERE u.referrer IS NOT NULL AND u.created_at >= ? AND u.created_at < ? GROUP BY u.referrer";
+  throw new Error('Неизвестный топ');
+}
+function topsFor(kind, limit = 10, period = 'week') {
+  if (!TOP_KINDS.includes(kind)) throw new Error('Неизвестный топ');
+  const w = weekBounds();
+  const from = period === 'all' ? 0 : w.start;
+  const to = period === 'all' ? 9e15 : w.end;
+  return db.prepare(`
+    SELECT t.id, t.value, x.first_name AS name, x.username, x.avatar
+    FROM (${topSql(kind)}) t JOIN users x ON x.tg_id = t.id
+    WHERE x.banned = 0 AND t.value > 0
+    ORDER BY t.value DESC LIMIT ?`).all(from, to, limit)
+    .map((r, i) => ({ place: i + 1, id: r.id, name: r.name || r.username || 'Игрок', username: r.username, avatar: r.avatar, value: Math.round(r.value) }));
+}
+// Для совместимости со старым вызовом: топ по ставкам за неделю
+function leaderboard(period = 'week', limit = 20) {
+  return topsFor('bets', limit, period);
+}
+
+// Призы: { deposit: [1м, 2м, 3м], refs: [...], bets: [...] } в ★ (задаёт админ в боте)
 function getPrizes() {
-  try { return JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'lb_prizes'").get() || {}).value || '[]'); } catch (e) { return []; }
+  try {
+    const v = JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'prizes_v2'").get() || {}).value || '{}');
+    return { deposit: v.deposit || [], refs: v.refs || [], bets: v.bets || [], bonus: v.bonus || [] };
+  } catch (e) { return { deposit: [], refs: [], bets: [], bonus: [] }; }
 }
-function setPrizes(arr) {
-  db.prepare("INSERT INTO settings (key, value) VALUES ('lb_prizes', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(arr));
+function setPrizes(kind, arr) {
+  if (!TOP_KINDS.includes(kind)) throw new Error('Неизвестный топ');
+  const all = getPrizes();
+  all[kind] = arr.slice(0, 3).map((x) => Math.max(0, Math.floor(Number(x) || 0)));
+  db.prepare("INSERT INTO settings (key, value) VALUES ('prizes_v2', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(all));
 }
-// Выплата за текущую неделю один раз. Возвращает список выплат.
-function payWeeklyPrizes() {
-  const wk = String(Math.floor(Date.now() / WEEK_MS));
-  const paid = (db.prepare("SELECT value FROM settings WHERE key = 'lb_paid_week'").get() || {}).value;
-  if (paid === wk) throw new Error('Призы за эту неделю уже выплачены');
+// Выплата за неделю: один раз на каждую неделю. force=true — вручную, даже если неделя ещё идёт.
+function payWeekly(force = false) {
+  const w = weekBounds();
+  const paid = (db.prepare("SELECT value FROM settings WHERE key = 'prizes_paid_key'").get() || {}).value;
+  if (paid === w.key) { if (force) throw new Error('Призы за эту неделю уже выплачены'); return []; }
   const prizes = getPrizes();
-  const top = leaderboard('week', 3);
   const payouts = [];
   D.tx(() => {
-    top.forEach((row, i) => {
-      const amount = Number(prizes[i] || 0);
-      if (amount > 0) { D.credit(row.id, amount, `lb_prize:${wk}:${i + 1}`); payouts.push({ place: i + 1, id: row.id, name: row.name, amount }); }
-    });
-    db.prepare("INSERT INTO settings (key, value) VALUES ('lb_paid_week', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(wk);
+    for (const kind of TOP_KINDS) {
+      const top = topsFor(kind, 3, 'week');
+      top.forEach((row, i) => {
+        const amount = Number(prizes[kind][i] || 0);
+        if (amount > 0) {
+          D.credit(row.id, amount, `prize:${kind}:${w.key}:${i + 1}`);
+          payouts.push({ kind, place: i + 1, id: row.id, name: row.name, amount });
+        }
+      });
+    }
+    db.prepare("INSERT INTO settings (key, value) VALUES ('prizes_paid_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(w.key);
   });
   return payouts;
+}
+// Автовыплата: в воскресенье 23:59 по Киеву. Вызывается таймером бота.
+function payDue(now = Date.now()) {
+  const w = weekBounds(now);
+  if (now < w.end - 60000) return [];
+  return payWeekly(false);
+}
+// Данные для экрана «Топ» в приложении
+function topView(kind) {
+  const w = weekBounds();
+  return { kind, title: TOP_TITLES[kind], rows: topsFor(kind, 10, 'week'), prizes: getPrizes()[kind], endsAt: w.end };
+}
+
+// ---------- обязательная подписка: каналы, без которых бот не работает ----------
+function getChannels() {
+  try { return JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'mandatory_channels'").get() || {}).value || '[]'); } catch (e) { return []; }
+}
+function saveChannels(arr) {
+  db.prepare("INSERT INTO settings (key, value) VALUES ('mandatory_channels', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(arr));
+}
+function addChannel(ch) {
+  const list = getChannels();
+  if (list.some((c) => String(c.chat) === String(ch.chat))) throw new Error('Этот канал уже в списке');
+  list.push(ch);
+  saveChannels(list);
+}
+function removeChannel(index) {
+  const list = getChannels();
+  if (!list[index]) throw new Error('Канал не найден');
+  const [removed] = list.splice(index, 1);
+  saveChannels(list);
+  return removed;
 }
 
 // ---------- раздачи: первые N нажавших получают по amount ★ ----------
@@ -141,8 +233,21 @@ function rateOk(tgId) {
   return true;
 }
 
+// статистика игр за период (реальный кошелёк): ставки, выплаты, фактический возврат; бонусные ставки отдельно
+function gameStats(sinceMs) {
+  const bets = db.prepare("SELECT substr(reason, 5) AS g, SUM(-delta) AS s FROM ledger WHERE reason LIKE 'bet:%' AND delta < 0 AND created_at >= ? GROUP BY g").all(sinceMs);
+  const wins = db.prepare("SELECT substr(reason, 5) AS g, SUM(delta) AS s FROM ledger WHERE reason LIKE 'win:%' AND delta > 0 AND created_at >= ? GROUP BY g").all(sinceMs);
+  const map = {};
+  for (const r of bets) map[r.g] = { game: r.g, bets: r.s, wins: 0 };
+  for (const r of wins) { map[r.g] = map[r.g] || { game: r.g, bets: 0, wins: 0 }; map[r.g].wins = r.s; }
+  const rows = Object.values(map).map((x) => ({ ...x, rtp: x.bets > 0 ? x.wins / x.bets : null })).sort((a, b) => b.bets - a.bets);
+  const bon = db.prepare("SELECT COALESCE(SUM(CASE WHEN reason LIKE 'bonus-bet:%' AND delta < 0 THEN -delta ELSE 0 END), 0) AS b, COALESCE(SUM(CASE WHEN reason LIKE 'bonus-win:%' AND delta > 0 THEN delta ELSE 0 END), 0) AS w FROM ledger WHERE created_at >= ?").get(sinceMs);
+  return { rows, bonus: { bets: bon.b, wins: bon.w } };
+}
+
 module.exports = {
   ACHIEVEMENTS, checkAchievements, titlesOf, setTitle, profile,
-  leaderboard, getPrizes, setPrizes, payWeeklyPrizes,
+  getChannels, addChannel, removeChannel,
+  leaderboard, topsFor, topView, TOP_KINDS, TOP_TITLES, getPrizes, setPrizes, payWeekly, payDue, gameStats,
   createGiveaway, claimGiveaway, rateOk,
 };

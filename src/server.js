@@ -13,6 +13,7 @@ const EX = require('./extras');
 const PV = require('./pvp');
 const GM3 = require('./games3');
 const G4 = require('./games4');
+const TR = require('./trade');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const app = express();
@@ -28,7 +29,6 @@ function auth(req, res, next) {
   try {
     const tgUser = verifyInitData(req.get('X-Init-Data') || '', BOT_TOKEN);
     const user = D.upsertUser(tgUser);
-    if (user.banned) return res.status(403).json({ detail: 'Аккаунт заблокирован' });
     // аватарка из Telegram (приходит в данных входа, если пользователь её поставил)
     if (tgUser.photo_url) D.db.prepare('UPDATE users SET avatar = ? WHERE tg_id = ?').run(tgUser.photo_url, user.tg_id);
     req.tgId = user.tg_id;
@@ -40,11 +40,30 @@ function auth(req, res, next) {
 }
 
 // обёртка: ошибки бизнес-логики отдаём как 400 с понятным текстом
+// выключенные игры: блокируем новые раунды и ставки; текущие раунды можно доиграть (cashout и т.п.)
+const GAME_KEYS = ['upgrade', 'mines', 'coin', 'eggs', 'rocket', 'pvp', 'wheel', 'penalty', 'chicken', 'scratch', 'poker', 'trade', 'tirage', 'aviator', 'hilo', 'plinko', 'train'];
+const START_ACTIONS = ['start', 'bet', 'play', 'buy', 'join'];
+app.use('/api/', (req, res, next) => {
+  if (req.method !== 'POST') return next();
+  const [g, act] = req.path.split('/').filter(Boolean);
+  if (D.isMaintenance() && (req.path.startsWith('/deposit') || req.path.includes('withdraw') || (GAME_KEYS.includes(g) && START_ACTIONS.includes(act)))) {
+    return res.status(400).json({ detail: 'Ведутся технические работы, попробуй позже' });
+  }
+  if (GAME_KEYS.includes(g) && START_ACTIONS.includes(act) && D.getGamesOff().includes(g)) {
+    return res.status(400).json({ detail: 'Эта игра сейчас временно выключена' });
+  }
+  next();
+});
+
 const h = (fn) => async (req, res) => {
+  const prev = D.walletCtx.wallet;
+  D.walletCtx.wallet = req.body && req.body.wallet === 'bonus' ? 'bonus' : 'real';
   try {
     res.json(await fn(req));
   } catch (e) {
     res.status(400).json({ detail: e.message || 'Ошибка' });
+  } finally {
+    D.walletCtx.wallet = prev;
   }
 };
 
@@ -113,6 +132,24 @@ app.post('/api/task/claim', auth, h(async (req) => {
 // профиль, титулы, достижения и таблица лидеров
 app.get('/api/profile', auth, h((req) => EX.profile(req.tgId)));
 app.post('/api/title', auth, h((req) => ({ title: EX.setTitle(req.tgId, String(req.body.title || '')) })));
+// PLINKO: путь шарика на сервере
+const PL = require('./plinko');
+app.get('/api/plinko/state', auth, h((req) => PL.state(req.tgId)));
+app.post('/api/plinko/play', auth, h((req) => PL.play(req.tgId, req.body.amount, req.body.risk)));
+// HI-LO: карты на сервере
+const TRN = require('./train');
+app.get('/api/train/state', auth, h((req) => TRN.view(req.tgId)));
+app.post('/api/train/start', auth, h((req) => TRN.start(req.tgId, req.body.bet, req.body.risk)));
+app.post('/api/train/step', auth, h((req) => TRN.step(req.tgId)));
+app.post('/api/train/cashout', auth, h((req) => TRN.cashout(req.tgId)));
+
+const HL = require('./hilo');
+app.get('/api/hilo/state', auth, h((req) => HL.view(req.tgId)));
+app.post('/api/hilo/start', auth, h((req) => HL.start(req.tgId, req.body.bet)));
+app.post('/api/hilo/guess', auth, h((req) => HL.guess(req.tgId, req.body.guess)));
+app.post('/api/hilo/skip', auth, h((req) => HL.skip(req.tgId)));
+app.post('/api/hilo/cashout', auth, h((req) => HL.cashout(req.tgId)));
+app.get('/api/tops', auth, h((req) => EX.topView(EX.TOP_KINDS.includes(req.query.kind) ? req.query.kind : 'deposit')));
 app.get('/api/leaderboard', auth, h((req) => ({
   period: req.query.period === 'all' ? 'all' : 'week',
   rows: EX.leaderboard(req.query.period === 'all' ? 'all' : 'week', 20),
@@ -123,6 +160,7 @@ app.get('/api/me', auth, h((req) => {
   EX.checkAchievements(req.tgId);
   const u = D.getUser(req.tgId);
   return {
+    bonus: D.bonusBalance(req.tgId),
     id: u.tg_id,
     name: u.first_name,
     balance: u.balance,
@@ -131,6 +169,8 @@ app.get('/api/me', auth, h((req) => {
     depositBonusPct: u.deposit_bonus,
     inventory: D.listInventory(req.tgId),
     minWithdraw: D.getMinWithdraw(),
+    gamesOff: D.getGamesOff(),
+    maintenance: D.isMaintenance(),
     rtp: Object.fromEntries(D.GAMES_WITH_RTP.map((g) => [g, D.getRtp(g)])),
     referral: {
       ...D.referralStats(req.tgId),
@@ -166,6 +206,10 @@ app.get('/api/cases', auth, h((req) => ({
   })),
 })));
 app.post('/api/case/open', auth, h((req) => G.openCase(req.tgId, req.body.caseId)));
+
+// трейдинг 1 мин: курс сервера, ставка и расчёт на сервере
+app.get('/api/trade/state', auth, h((req) => TR.state(req.tgId)));
+app.post('/api/trade/bet', auth, h((req) => TR.bet(req.tgId, req.body.dir, req.body.amount)));
 
 // арена: живые игроки
 app.post('/api/pvp/join', auth, h((req) => PV.join(req.tgId, req.body.bet)));
