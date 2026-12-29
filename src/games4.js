@@ -299,6 +299,7 @@ function lotteryList(tgId) {
 
 module.exports = {
   lotteryCancel, lotteryAdminList,
+  aviatorFactor: () => K_PAYOUT * (D.getRtp('aviator') / K_BASE_RTP), // итоговый множитель = полётный × этот коэффициент
   aviatorStart, aviatorFinish, aviatorState, aviatorHistory, simulate, genCourse,
   parseNftLink, fetchNftInfo, lotteryCreate, lotteryBuy, lotteryList, LOT_BASE, setNotifier,
 };

@@ -58,6 +58,7 @@ app.use('/api/', (req, res, next) => {
 const h = (fn) => async (req, res) => {
   const prev = D.walletCtx.wallet;
   D.walletCtx.wallet = req.body && req.body.wallet === 'bonus' ? 'bonus' : 'real';
+  D.walletCtx.freebet = !!(req.body && req.body.freebet === true);
   try {
     res.json(await fn(req));
   } catch (e) {
@@ -172,6 +173,9 @@ app.get('/api/me', auth, h((req) => {
     gamesOff: D.getGamesOff(),
     maintenance: D.isMaintenance(),
     rtp: Object.fromEntries(D.GAMES_WITH_RTP.map((g) => [g, D.getRtp(g)])),
+    aviatorFactor: G4.aviatorFactor(),
+    freebet: D.freebetLeft(req.tgId),
+    upgradeEv: G2.BONUS_EV, // вклад стрика в RTP апгрейда: шанс в интерфейсе = (ставка/цель) × (RTP − вклад)
     referral: {
       ...D.referralStats(req.tgId),
       link: process.env.BOT_USERNAME ? `https://t.me/${process.env.BOT_USERNAME}?start=ref_${req.tgId}` : null,
@@ -197,7 +201,7 @@ app.post('/api/promo', auth, h((req) => ({ message: D.redeemPromo(req.tgId, req.
 
 app.get('/api/cases', auth, h((req) => ({
   cases: D.listCases().map((c) => ({
-    id: c.id, name: c.name, price: c.price,
+    id: c.id, name: c.name, price: c.price, wallet: c.wallet || 'real',
     img: c.img ? `${req.protocol}://${req.get('host')}/api/img/${c.img}` : null,
     // шансы показываем (как в старом интерфейсе), серверные выпадения ими же и считаются
     items: c.items.map((i) => (i.type === 'stars'

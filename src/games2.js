@@ -348,4 +348,5 @@ module.exports.upgradeStreakActive = upgradeStreakActive;
 module.exports.streakHitChance = streakHitChance;
 module.exports.normalChance = normalChance;
 module.exports.BONUS_P = BONUS_P;
+module.exports.BONUS_EV = BONUS_EV;
 module.exports.STREAK_EV = STREAK_EV;

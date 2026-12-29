@@ -115,7 +115,7 @@ function weekBounds(t = Date.now()) {
 }
 // Запрос по каждой категории: возвращает (id, value) за период
 function topSql(kind) {
-  if (kind === 'deposit') return "SELECT l.tg_id AS id, SUM(l.delta) AS value FROM ledger l WHERE l.reason LIKE 'deposit:%' AND l.created_at >= ? AND l.created_at < ? GROUP BY l.tg_id";
+  if (kind === 'deposit') return "SELECT x.id AS id, SUM(x.value) AS value FROM (SELECT l.tg_id AS id, l.delta AS value, l.created_at AS at FROM ledger l WHERE l.reason LIKE 'deposit:%' UNION ALL SELECT g.tg_id AS id, g.amount AS value, g.created_at AS at FROM deposit_grants g) x WHERE x.at >= ? AND x.at < ? GROUP BY x.id";
   if (kind === 'bets') return "SELECT l.tg_id AS id, SUM(-l.delta) AS value FROM ledger l WHERE l.reason LIKE 'bet:%' AND l.delta < 0 AND l.created_at >= ? AND l.created_at < ? GROUP BY l.tg_id";
   if (kind === 'bonus') return "SELECT l.tg_id AS id, SUM(-l.delta) AS value FROM ledger l WHERE l.reason LIKE 'bonus-bet:%' AND l.delta < 0 AND l.created_at >= ? AND l.created_at < ? GROUP BY l.tg_id";
   if (kind === 'refs') return "SELECT u.referrer AS id, COUNT(*) AS value FROM users u WHERE u.referrer IS NOT NULL AND u.created_at >= ? AND u.created_at < ? GROUP BY u.referrer";

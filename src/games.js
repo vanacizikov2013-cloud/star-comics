@@ -256,9 +256,16 @@ function rollWeighted(items) {
 }
 
 function openCase(tgId, caseId) {
+  const c0 = D.getCase(Number(caseId));
+  if (!c0) throw new Error('Кейс не найден');
+  // кейс за бонусные ★: списание, выигрыш и NFT идут на бонусный баланс (не зависит от переключателя игрока)
+  const prevW = D.walletCtx.wallet;
+  D.walletCtx.wallet = c0.wallet === 'bonus' ? 'bonus' : 'real';
+  D.walletCtx.freebet = false;
+  try { return openCaseTx(tgId, c0); } finally { D.walletCtx.wallet = prevW; }
+}
+function openCaseTx(tgId, c) {
   return D.tx(() => {
-    const c = D.getCase(Number(caseId));
-    if (!c) throw new Error('Кейс не найден');
     // промокод на бесплатное открытие: билет вместо списания цены
     if (!D.useCaseTicket(tgId, c.id)) D.debit(tgId, c.price, `case:${c.id}`);
     const it = rollWeighted(c.items);

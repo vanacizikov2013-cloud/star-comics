@@ -101,26 +101,54 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       [{ text: 'ℹ️ Правила', callback_data: 'rules' }],
     ],
   });
-  const adminKb = () => ({
-    inline_keyboard: [
-      [{ text: '📣 Обязательная подписка', callback_data: 'adm:gate' }],
-      [{ text: '🎟 Промокод', callback_data: 'adm:promo' }, { text: '📦 Кейс', callback_data: 'adm:case' }],
-      [{ text: '🎰 Лотерея NFT', callback_data: 'adm:lot' }, { text: '🎰 Лотереи: список', callback_data: 'adm:lotlist' }],
-      [{ text: '🎵 Музыка', callback_data: 'adm:music' }, { text: '📤 Заявки на вывод', callback_data: 'adm:wd' }],
-      [{ text: '📣 Рассылка', callback_data: 'adm:mail' }, { text: '⚙️ RTP игр', callback_data: 'adm:rtp' }],
-      [{ text: '🤝 Рефералы', callback_data: 'adm:ref' }, { text: '📊 Статистика игр', callback_data: 'adm:gstats' }],
-      [{ text: '🎮 Игры: вкл/выкл', callback_data: 'adm:games' }],
-      [{ text: '🛠 Техработы', callback_data: 'adm:maint' }, { text: '💸 Мин. вывод', callback_data: 'adm:minw' }],
-      [{ text: '📜 Журнал админа', callback_data: 'adm:alog' }],
-      [{ text: '🎯 Задание', callback_data: 'adm:task' }, { text: '🎁 Раздача', callback_data: 'adm:gv' }],
-      [{ text: '🏆 Призы топов', callback_data: 'adm:lbp' }, { text: '💸 Выплатить сейчас', callback_data: 'adm:lbpay' }],
-      [{ text: '🧸 Добавить подарок', callback_data: 'adm:gift' }, { text: '🧸 Список подарков', callback_data: 'adm:giftlist' }],
-      [{ text: '📦 Кейсы: вкл/выкл', callback_data: 'adm:caselist' }, { text: '🎟 Промокоды: список', callback_data: 'adm:promolist' }],
-      [{ text: '📊 Статистика', callback_data: 'adm:stats' }, { text: '👤 Игрок', callback_data: 'adm:user' }],
-      [{ text: '🔎 Найти игрока (ID для бана)', callback_data: 'adm:find' }],
-      [{ text: '💾 Скачать базу', callback_data: 'adm:dbdl' }, { text: '♻️ Восстановить базу', callback_data: 'adm:dbup' }],
-    ],
-  });
+  // разделы админки: главное меню открывает раздел, в разделе кнопки и «Назад»
+  const ADM_GROUPS = {
+    promo: { title: '🎁 Промо и задания', btns: [
+      ['🎟 Промокод', 'adm:promo'], ['🎟 Промокод: депозит за неделю', 'adm:promodep'],
+      ['🎟 Промокоды: список', 'adm:promolist'],
+      ['🧸 Добавить подарок', 'adm:gift'], ['🧸 Список подарков', 'adm:giftlist'],
+      ['🎁 Раздача', 'adm:gv'], ['🎯 Задание', 'adm:task'],
+    ] },
+    cases: { title: '🎰 Кейсы и лотереи', btns: [
+      ['📦 Кейс', 'adm:case'], ['📦 Кейсы: вкл/выкл', 'adm:caselist'],
+      ['🎰 Лотерея NFT', 'adm:lot'], ['🎰 Лотереи: список', 'adm:lotlist'],
+    ] },
+    players: { title: '👥 Игроки и выводы', btns: [
+      ['👤 Игрок', 'adm:user'], ['🔎 Найти игрока (ID для бана)', 'adm:find'],
+      ['💳 Выдать депозит (только в топ)', 'adm:gdep'],
+      ['📤 Заявки на вывод', 'adm:wd'], ['📣 Рассылка', 'adm:mail'],
+    ] },
+    games: { title: '🎮 Игры и призы', btns: [
+      ['⚙️ RTP игр', 'adm:rtp'], ['🎮 Игры: вкл/выкл', 'adm:games'],
+      ['📊 Статистика игр', 'adm:gstats'], ['🤝 Рефералы', 'adm:ref'],
+      ['🏆 Призы топов', 'adm:lbp'], ['💸 Выплатить сейчас', 'adm:lbpay'],
+    ] },
+    stats: { title: '📊 Статистика и журнал', btns: [
+      ['📊 Статистика', 'adm:stats'], ['📜 Журнал админа', 'adm:alog'],
+    ] },
+    system: { title: '⚙️ Система', btns: [
+      ['📣 Обязательная подписка', 'adm:gate'], ['🎵 Музыка', 'adm:music'],
+      ['💸 Мин. вывод', 'adm:minw'], ['🛠 Техработы', 'adm:maint'],
+      ['💾 Скачать базу', 'adm:dbdl'], ['♻️ Восстановить базу', 'adm:dbup'],
+    ] },
+  };
+  const ADM_ROOT = [
+    ['promo', '🎁 Промо и задания'], ['cases', '🎰 Кейсы и лотереи'],
+    ['players', '👥 Игроки и выводы'], ['games', '🎮 Игры и призы'],
+    ['stats', '📊 Статистика и журнал'], ['system', '⚙️ Система'],
+  ];
+  const pairs = (list) => {
+    const rows = [];
+    for (let i = 0; i < list.length; i += 2) rows.push(list.slice(i, i + 2).map(([text, cb]) => ({ text, callback_data: cb })));
+    return rows;
+  };
+  // adminKb() — главное меню разделов; adminKb('games') — кнопки раздела + «Назад»
+  const adminKb = (group) => {
+    if (group && ADM_GROUPS[group]) {
+      return { inline_keyboard: [...pairs(ADM_GROUPS[group].btns), [{ text: '⬅️ Назад в меню', callback_data: 'adm:home' }]] };
+    }
+    return { inline_keyboard: pairs(ADM_ROOT.map(([k, t]) => [t, 'adm:g:' + k])) };
+  };
   const cancelKb = () => ({ inline_keyboard: [[{ text: '✖ Отмена', callback_data: 'adm:cancel' }]] });
 
   // ---------- пользователь ----------
@@ -290,6 +318,21 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
           [{ text: '✅ Да, заменить', callback_data: 'db:ok' }], [{ text: '❌ Отмена', callback_data: 'adm:cancel' }],
         ] } });
       }
+      case 'gdep_id': {
+        const q = String(text || '').trim().replace(/^@/, '');
+        const u = D.db.prepare('SELECT tg_id, first_name FROM users WHERE CAST(tg_id AS TEXT) = ? OR username = ? LIMIT 1').get(q, q);
+        if (!u) return send(chatId, 'Игрок не найден. Напиши ID или @username.', { reply_markup: cancelKb() });
+        d.uid = u.tg_id; st.step = 'gdep_amount';
+        return send(chatId, `Сколько ★ депозита выдать игроку ${u.first_name || u.tg_id}? На баланс не зачисляется, только в топ и недельные промокоды:`, { reply_markup: cancelKb() });
+      }
+      case 'gdep_amount': {
+        const n = Math.floor(parseNumber(text));
+        if (!(n >= 1 && n <= 1000000)) return send(chatId, 'Введи число от 1.', { reply_markup: cancelKb() });
+        D.grantDeposit(d.uid, n);
+        D.logAdmin('deposit_grant', `${d.uid} ${n}`);
+        dialogs.delete(chatId);
+        return send(chatId, `✅ Выдано депозита ${n} ★ игроку ${d.uid} (только в топ, на баланс не зачислено).`, { reply_markup: adminKb() });
+      }
       case 'find_user': {
         const q = String(text || '').trim().replace(/^@/, '');
         if (!q) return send(chatId, 'Напиши @username, имя или ID.', { reply_markup: cancelKb() });
@@ -376,13 +419,13 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         if (!(n >= 1)) return send(chatId, 'Введи число от 1.', { reply_markup: cancelKb() });
         try {
           if (d.kind === 'bonus') D.bonusTake(chatId, Number(d.value) * n, 'bonus-promo-fund');
-          D.createPromo({ code: d.code, kind: d.kind, value: d.value, maxUses: n });
+          D.createPromo({ code: d.code, kind: d.kind, value: d.value, maxUses: n, needsDepWeek: !!d.depWeek });
         } catch (e) {
           dialogs.delete(chatId);
           return send(chatId, `Не создал: ${e.message.includes('UNIQUE') ? 'такой код уже есть' : e.message}`);
         }
         dialogs.delete(chatId);
-        return send(chatId, `✅ Промокод <code>${d.code}</code> создан (${d.kind}: ${d.value}, активаций: ${n}).`, { reply_markup: adminKb() });
+        return send(chatId, `✅ Промокод <code>${d.code}</code> создан (${d.kind}: ${d.value}, активаций: ${n}${d.depWeek ? ', только для пополнивших на этой неделе' : ''}).`, { reply_markup: adminKb() });
       }
       case 'case_name':
         if (!text || text.length > 40) return send(chatId, 'Название до 40 символов.', { reply_markup: cancelKb() });
@@ -391,7 +434,14 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       case 'case_price': {
         const n = Math.floor(parseNumber(text));
         if (!(n >= 10 && n <= 100000)) return send(chatId, 'Цена от 10 до 100000 ★.', { reply_markup: cancelKb() });
-        d.price = n; st.step = 'case_rtp';
+        d.price = n; st.step = 'case_wallet';
+        return send(chatId, 'Оплата кейса: напиши «обычные» (обычные ★) или «бонусные» (бонусные ★):', { reply_markup: cancelKb() });
+      }
+      case 'case_wallet': {
+        const t = text.toLowerCase();
+        if (!/^(обычн|бонус)/.test(t)) return send(chatId, 'Напиши «обычные» или «бонусные».', { reply_markup: cancelKb() });
+        d.wallet = t.startsWith('бонус') ? 'bonus' : 'real';
+        st.step = 'case_rtp';
         return send(chatId, 'RTP кейса в % (например 60). «-» — настройка по умолчанию, «ручной» — призы задаю сам:', { reply_markup: cancelKb() });
       }
       case 'case_rtp': {
@@ -599,6 +649,12 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
     const ack = () => api('answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
     await ack();
     if (data === 'adm:cancel') { dialogs.delete(chatId); return send(chatId, 'Отменено.', { reply_markup: adminKb() }); }
+    if (data === 'adm:home') return send(chatId, '🛠 Админ-панель', { reply_markup: adminKb() });
+    if (data.startsWith('adm:g:')) {
+      const gk = data.slice(6);
+      if (!ADM_GROUPS[gk]) return;
+      return send(chatId, ADM_GROUPS[gk].title, { reply_markup: adminKb(gk) });
+    }
     if (data === 'adm:dbdl') {
       try {
         const { buf, name } = BK.makeBackup();
@@ -677,6 +733,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       return send(chatId, 'Ссылка (https://…):', { reply_markup: cancelKb() });
     }
     if (data === 'adm:promo') { await startDialog(chatId, 'promo_code'); return send(chatId, 'Введи промокод (латиница и цифры):', { reply_markup: cancelKb() }); }
+    if (data === 'adm:promodep') { await startDialog(chatId, 'promo_code', { depWeek: true }); return send(chatId, 'Промокод только для тех, кто пополнял на этой неделе (пн–вс, Киев). Введи код (латиница и цифры):', { reply_markup: cancelKb() }); }
     if (data.startsWith('pk:')) {
       const st = dialogs.get(chatId);
       if (!st || st.step !== 'promo_kind') return;
@@ -766,6 +823,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         `<b>Прибыль казино: ${x.houseProfit} ★</b>`,
       ].join('\n'), { reply_markup: adminKb() });
     }
+    if (data === 'adm:gdep') { await startDialog(chatId, 'gdep_id'); return send(chatId, 'Напиши ID или @username игрока:', { reply_markup: cancelKb() }); }
     if (data === 'adm:find') { await startDialog(chatId, 'find_user'); return send(chatId, 'Напиши @username, имя или Telegram ID игрока:', { reply_markup: cancelKb() }); }
     if (data === 'adm:user') { await startDialog(chatId, 'usr_id'); return send(chatId, 'Telegram ID игрока (число):', { reply_markup: cancelKb() }); }
     if (data.startsWith('usr:open:')) return showUser(chatId, Number(data.split(':')[2]));
@@ -830,7 +888,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       const st = dialogs.get(chatId);
       if (!st || st.step !== 'case_confirm') return;
       const d = st.data;
-      const id = D.createCase({ name: d.name, price: d.price, rtp: d.rtp, img: d.img || null, items: d.items });
+      const id = D.createCase({ name: d.name, price: d.price, rtp: d.rtp, img: d.img || null, items: d.items, wallet: d.wallet || 'real' });
       dialogs.delete(chatId);
       return send(chatId, `✅ Кейс «${d.name}» создан (id ${id}). Он уже виден в мини-аппе.`, { reply_markup: adminKb() });
     }
@@ -1004,7 +1062,7 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         try { text = `+${EX.claimGiveaway(Number(q.data.slice(3)), q.from.id)} ★ зачислено!`; } catch (e) { text = e.message; }
         return api('answerCallbackQuery', { callback_query_id: q.id, text, show_alert: true }).catch(() => { });
       }
-      if (q.data.startsWith('adm') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mc:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:') || q.data.startsWith('lc:') || q.data.startsWith('gx:') || q.data.startsWith('ms:') || q.data === 'db:ok') {
+      if (q.data.startsWith('adm') || q.data.startsWith('pl:') || q.data.startsWith('pk:') || q.data.startsWith('case:') || q.data.startsWith('mc:') || q.data.startsWith('mail:') || q.data.startsWith('rtp:') || q.data.startsWith('wd:') || q.data.startsWith('tk:') || q.data.startsWith('gf:') || q.data.startsWith('cs:') || q.data.startsWith('pr:') || q.data.startsWith('usr:') || q.data.startsWith('lc:') || q.data.startsWith('gx:') || q.data.startsWith('ms:') || q.data === 'db:ok') {
         if (!isAdmin(q.from.id)) return api('answerCallbackQuery', { callback_query_id: q.id, text: 'Нет доступа' }).catch(() => { });
         return onAdminCallback(q);
       }

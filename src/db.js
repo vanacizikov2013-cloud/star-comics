@@ -230,7 +230,9 @@ function addLedger(tgId, delta, reason) {
 // Списание: кидает ошибку, если денег не хватает. Всегда вызывать внутри tx().
 // ---------- бонусный баланс (синие звёзды) ----------
 // Кошелёк выбирает запрос: walletCtx.wallet = 'bonus' | 'real' (ставятся в обёртке h() на сервере)
-const walletCtx = { wallet: 'real' };
+const walletCtx = { wallet: 'real', freebet: false };
+// фрибет действует только в этих играх и только если игрок его выбрал на экране игры
+const FREEBET_REASONS = new Set(['bet:rocket', 'bet:mines', 'bet:eggs', 'bet:trade']);
 db.exec(`CREATE TABLE IF NOT EXISTS bonus_wallet (
   tg_id INTEGER PRIMARY KEY,
   balance INTEGER NOT NULL DEFAULT 0
@@ -238,6 +240,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS bonus_wallet (
 CREATE TABLE IF NOT EXISTS bonus_nfts (
   uid TEXT PRIMARY KEY,
   tg_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS nft_deposit_claims (
+  ledger_id INTEGER PRIMARY KEY,
+  uid TEXT NOT NULL
 );`);
 function bonusBalance(tgId) {
   const r = db.prepare('SELECT balance FROM bonus_wallet WHERE tg_id = ?').get(tgId);
@@ -311,7 +317,7 @@ function debit(tgId, amount, reason) {
     return;
   }
   // ставка покрывается фрибетом, если он есть (лотерея не в счёт)
-  if (reason.startsWith('bet:') && !reason.startsWith('bet:lottery')) {
+  if (walletCtx.freebet && FREEBET_REASONS.has(reason)) {
     const covered = consumeFreebet(tgId, Math.min(amount, freebetLeft(tgId)));
     if (covered > 0) {
       addLedger(tgId, 0, `freebet:${reason.slice(4)}:${covered}`);
@@ -387,13 +393,24 @@ function requestNftWithdraw(tgId, uid) {
   return tx(() => {
     const item = getInventoryItem(tgId, uid);
     if (!item || item.status !== 'held') throw new Error('NFT недоступен для вывода');
-    // NFT, купленный/полученный за бонусные ★: вывод только при пополнении на 2× цену NFT за последние 24 часа
+    // NFT, выигранный за бонусные ★: вывод только после пополнения на 2× цену NFT, сделанного ПОСЛЕ выигрыша.
+    // Одно пополнение засчитывается только на один NFT (ledger_id закрепляется за uid).
     if (db.prepare('SELECT 1 FROM bonus_nfts WHERE uid = ?').get(uid)) {
       const nft = nftById(item.nft_id);
       const need = 2 * ((nft && nft.price) || 0);
-      const dep = db.prepare("SELECT COALESCE(SUM(delta), 0) AS s FROM ledger WHERE tg_id = ? AND reason LIKE 'deposit:%' AND created_at >= ?")
-        .get(tgId, now() - 24 * 60 * 60 * 1000).s;
-      if (dep < need) throw new Error(`Вывод NFT с бонусного баланса: пополни за 24 часа на ${need} ★ (сейчас ${dep} ★)`);
+      const deps = db.prepare(`SELECT id, delta FROM ledger
+          WHERE tg_id = ? AND reason LIKE 'deposit:%' AND delta > 0 AND created_at >= ?
+            AND id NOT IN (SELECT ledger_id FROM nft_deposit_claims)
+          ORDER BY id`).all(tgId, item.won_at);
+      let got = 0;
+      const take = [];
+      for (const d of deps) {
+        if (got >= need) break;
+        got += d.delta;
+        take.push(d.id);
+      }
+      if (got < need) throw new Error(`Вывод NFT с бонусного баланса: после выигрыша пополни на ${need} ★ (одно пополнение — на один NFT). Свободно: ${got} ★`);
+      for (const id of take) db.prepare('INSERT INTO nft_deposit_claims (ledger_id, uid) VALUES (?, ?)').run(id, uid);
     }
     if (item.available_at > now()) throw new Error('NFT ещё на холде');
     db.prepare("UPDATE inventory SET status = 'withdraw_requested' WHERE uid = ?").run(uid);
@@ -458,6 +475,8 @@ function creditDeposit(payload, telegramChargeId) {
 }
 
 // ---------- кейсы ----------
+db.exec('CREATE TABLE IF NOT EXISTS deposit_grants (id INTEGER PRIMARY KEY AUTOINCREMENT, tg_id INTEGER NOT NULL, amount INTEGER NOT NULL, created_at INTEGER NOT NULL)');
+try { db.exec("ALTER TABLE cases ADD COLUMN wallet TEXT NOT NULL DEFAULT 'real'"); } catch (e) { /* уже есть */ }
 function listCases() {
   return db.prepare('SELECT * FROM cases WHERE active = 1 ORDER BY price ASC').all()
     .map((c) => ({ ...c, items: JSON.parse(c.items) }));
@@ -466,13 +485,36 @@ function getCase(id) {
   const c = db.prepare('SELECT * FROM cases WHERE id = ? AND active = 1').get(id);
   return c ? { ...c, items: JSON.parse(c.items) } : null;
 }
-function createCase({ name, price, rtp, img, items }) {
-  const r = db.prepare('INSERT INTO cases (name, price, rtp, img, items, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(name, price, rtp, img || null, JSON.stringify(items), now());
+function createCase({ name, price, rtp, img, items, wallet = 'real' }) {
+  const r = db.prepare('INSERT INTO cases (name, price, rtp, img, items, created_at, wallet) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(name, price, rtp, img || null, JSON.stringify(items), now(), wallet === 'bonus' ? 'bonus' : 'real');
   return r.lastInsertRowid;
 }
 
 // ---------- промокоды ----------
+// календарная неделя по Киеву: понедельник 00:00 → сейчас (не от момента запуска промо)
+function kyivOffsetMs(t) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    .formatToParts(new Date(t)).reduce((o, x) => { o[x.type] = x.value; return o; }, {});
+  return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) - t;
+}
+function kyivWeekStart(t = Date.now()) {
+  const off = kyivOffsetMs(t);
+  const local = new Date(t + off); // «киевское» время как UTC
+  const dow = (local.getUTCDay() + 6) % 7; // пн = 0
+  const midnightLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - dow);
+  return midnightLocal - kyivOffsetMs(midnightLocal - off);
+}
+function hasDepositThisWeek(tgId) {
+  const from = kyivWeekStart();
+  return !!db.prepare("SELECT 1 FROM ledger WHERE tg_id = ? AND reason LIKE 'deposit:%' AND delta > 0 AND created_at >= ? LIMIT 1").get(tgId, from)
+    || !!db.prepare('SELECT 1 FROM deposit_grants WHERE tg_id = ? AND created_at >= ? LIMIT 1').get(tgId, from);
+}
+// выдача «депозита» только для топа и недельных промокодов: на баланс не зачисляется
+function grantDeposit(tgId, amount) {
+  db.prepare('INSERT INTO deposit_grants (tg_id, amount, created_at) VALUES (?, ?, ?)').run(tgId, Math.floor(amount), now());
+}
+
 function redeemPromo(tgId, code) {
   code = String(code || '').trim().toUpperCase();
   return tx(() => {
@@ -481,6 +523,7 @@ function redeemPromo(tgId, code) {
     if (p.expires_at && p.expires_at < now()) throw new Error('Промокод истёк');
     if (p.used >= p.max_uses) throw new Error('Промокод закончился');
     if (db.prepare('SELECT 1 FROM promo_uses WHERE code = ? AND tg_id = ?').get(code, tgId)) throw new Error('Ты уже активировал этот код');
+    if (p.needs_dep_week && !hasDepositThisWeek(tgId)) throw new Error('Этот код только для тех, кто пополнил баланс на этой неделе (пн–вс, Киев)');
     db.prepare('INSERT INTO promo_uses (code, tg_id) VALUES (?, ?)').run(code, tgId);
     db.prepare('UPDATE promos SET used = used + 1 WHERE code = ?').run(code);
     let msg;
@@ -516,11 +559,12 @@ function redeemPromo(tgId, code) {
     return msg;
   });
 }
-function createPromo({ code, kind, value, maxUses = 1, expiresAt = null }) {
-  db.prepare('INSERT INTO promos (code, kind, value, max_uses, expires_at) VALUES (?, ?, ?, ?, ?)')
-    .run(String(code).toUpperCase(), kind, String(value), maxUses, expiresAt);
+function createPromo({ code, kind, value, maxUses = 1, expiresAt = null, needsDepWeek = false }) {
+  db.prepare('INSERT INTO promos (code, kind, value, max_uses, expires_at, needs_dep_week) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(String(code).toUpperCase(), kind, String(value), maxUses, expiresAt, needsDepWeek ? 1 : 0);
 }
 
+try { db.exec('ALTER TABLE promos ADD COLUMN needs_dep_week INTEGER NOT NULL DEFAULT 0'); } catch (e) { /* колонка уже есть */ }
 // ---------- адвент ----------
 function lastAdventOpen(tgId) {
   const r = db.prepare('SELECT MAX(opened_at) AS t FROM advent WHERE tg_id = ?').get(tgId);
@@ -595,7 +639,7 @@ module.exports = {
   requestNftWithdraw, requestStarsWithdraw, resolveWithdrawal, pendingWithdrawals,
   createDeposit, creditDeposit,
   listCases, getCase, createCase,
-  redeemPromo, createPromo,
+  redeemPromo, createPromo, kyivWeekStart, grantDeposit,
   lastAdventOpen, adventOpened,
   addMusic: (title, fileId) => db.prepare('INSERT INTO music (title, file_id, created_at) VALUES (?, ?, ?)').run(title, fileId, now()),
   listMusic: () => db.prepare('SELECT id, title FROM music ORDER BY id ASC').all(),
