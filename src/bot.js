@@ -79,7 +79,7 @@ function parseNumber(text) {
 
 function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console, throttleMs = 40 }) {
   // ---- кастомные эмодзи из пака NewsEmoji: сопоставляем по обычному эмодзи стикера ----
-  let emojiMap = {}; let emojiRe = null;
+  let emojiMap = {}; let emojiRe = null; let emojiStatus = 'Эмодзи: пак не загружен';
   async function loadEmoji() {
     try {
       const r = await fetchImpl(`https://api.telegram.org/bot${token}/getStickerSet`, {
@@ -92,10 +92,12 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       const ALIASES = { '💵': ['💰', '💸', '💲'], '💰': ['💵', '💸', '💲'], '💸': ['💵', '💰', '💲'], '▶️': ['▶'], '▶': ['▶️'] };
       for (const k of Object.keys(emojiMap)) for (const a of ALIASES[k] || []) if (!emojiMap[a]) emojiMap[a] = emojiMap[k];
       const keys = Object.keys(emojiMap).sort((a, b) => b.length - a.length);
+      emojiStatus = `Эмодзи из пака NewsEmoji загружены: ${Object.keys(emojiMap).length} (${Object.keys(emojiMap).join(' ')})`;
       emojiRe = keys.length ? new RegExp(keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null;
-    } catch (e) { log.warn && log.warn('emoji pack: ' + e.message); }
+    } catch (e) { emojiStatus = 'Эмодзи из пака не загрузились: ' + e.message; log.warn && log.warn('emoji pack: ' + e.message); }
   }
   const emojiReady = loadEmoji();
+  emojiReady.then(() => api('sendMessage', { chat_id: adminId, text: emojiStatus }).catch(() => {}));
   const withEmojiHtml = (text) => (emojiRe ? text.replace(emojiRe, (m) => `<tg-emoji emoji-id="${emojiMap[m]}">${m}</tg-emoji>`) : text);
   const withEmojiKb = (kb) => {
     if (!kb || !kb.inline_keyboard) return kb;
