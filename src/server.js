@@ -157,6 +157,9 @@ app.get('/api/leaderboard', auth, h((req) => ({
   me: req.tgId,
 })));
 
+const RW = require('./rewards');
+app.get('/api/rewards', auth, h((req) => RW.stats(req.tgId)));
+app.post('/api/rewards/claim', auth, h((req) => RW.claim(req.tgId, String((req.body || {}).kind || ''))));
 app.get('/api/me', auth, h((req) => {
   EX.checkAchievements(req.tgId);
   const u = D.getUser(req.tgId);

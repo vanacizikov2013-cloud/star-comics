@@ -78,7 +78,36 @@ function parseNumber(text) {
 }
 
 function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console, throttleMs = 40 }) {
+  // ---- кастомные эмодзи из пака NewsEmoji: сопоставляем по обычному эмодзи стикера ----
+  let emojiMap = {}; let emojiRe = null;
+  async function loadEmoji() {
+    try {
+      const r = await fetchImpl(`https://api.telegram.org/bot${token}/getStickerSet`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'NewsEmoji' }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.description);
+      for (const st of j.result.stickers || []) if (st.custom_emoji_id && st.emoji) emojiMap[st.emoji] = st.custom_emoji_id;
+      const keys = Object.keys(emojiMap).sort((a, b) => b.length - a.length);
+      emojiRe = keys.length ? new RegExp(keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null;
+    } catch (e) { log.warn && log.warn('emoji pack: ' + e.message); }
+  }
+  const emojiReady = loadEmoji();
+  const withEmojiHtml = (text) => (emojiRe ? text.replace(emojiRe, (m) => `<tg-emoji emoji-id="${emojiMap[m]}">${m}</tg-emoji>`) : text);
+  const withEmojiKb = (kb) => {
+    if (!kb || !kb.inline_keyboard) return kb;
+    return { ...kb, inline_keyboard: kb.inline_keyboard.map((row) => row.map((b) => {
+      const key = Object.keys(emojiMap).sort((a, c) => c.length - a.length).find((k) => b.text && b.text.startsWith(k));
+      if (!key || b.icon_custom_emoji_id || b.text.length === key.length) return b;
+      return { ...b, text: b.text.slice(key.length).trimStart(), icon_custom_emoji_id: emojiMap[key] };
+    })) };
+  };
   const api = async (method, body = {}) => {
+    if (method === 'sendMessage' || method === 'editMessageText') {
+      await emojiReady;
+      if (body.parse_mode === 'HTML' && typeof body.text === 'string') body = { ...body, text: withEmojiHtml(body.text) };
+      if (body.reply_markup) body = { ...body, reply_markup: withEmojiKb(body.reply_markup) };
+    }
     const r = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
@@ -366,6 +395,12 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
           return send(chatId, `Не получилось: ${e.message}`, { reply_markup: adminKb() });
         }
       }
+      case 'promo_dep': {
+        const [a, b] = text.trim().split(/\s+/).map((x) => Math.floor(parseNumber(x)));
+        if (!(a >= 1 && b >= 1 && b <= 24 * 365)) return send(chatId, 'Два числа через пробел: сумма от 1 ★ и период в часах (1–8760).', { reply_markup: cancelKb() });
+        d.depMin = a; d.depHours = b; st.step = 'promo_code';
+        return send(chatId, `Пополнение от ${a} ★ за ${b} ч. Введи код (латиница и цифры):`, { reply_markup: cancelKb() });
+      }
       case 'promo_code':
         if (!/^[A-Za-z0-9_-]{3,32}$/.test(text)) return send(chatId, 'Код: 3–32 символа, латиница и цифры.', { reply_markup: cancelKb() });
         d.code = text.toUpperCase();
@@ -419,13 +454,13 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
         if (!(n >= 1)) return send(chatId, 'Введи число от 1.', { reply_markup: cancelKb() });
         try {
           if (d.kind === 'bonus') D.bonusTake(chatId, Number(d.value) * n, 'bonus-promo-fund');
-          D.createPromo({ code: d.code, kind: d.kind, value: d.value, maxUses: n, needsDepWeek: !!d.depWeek });
+          D.createPromo({ code: d.code, kind: d.kind, value: d.value, maxUses: n, depMin: d.depMin || 0, depHours: d.depHours || 0 });
         } catch (e) {
           dialogs.delete(chatId);
           return send(chatId, `Не создал: ${e.message.includes('UNIQUE') ? 'такой код уже есть' : e.message}`);
         }
         dialogs.delete(chatId);
-        return send(chatId, `✅ Промокод <code>${d.code}</code> создан (${d.kind}: ${d.value}, активаций: ${n}${d.depWeek ? ', только для пополнивших на этой неделе' : ''}).`, { reply_markup: adminKb() });
+        return send(chatId, `✅ Промокод <code>${d.code}</code> создан (${d.kind}: ${d.value}, активаций: ${n}${d.depHours ? `, только для пополнивших от ${d.depMin} ★ за ${d.depHours} ч` : ''}).`, { reply_markup: adminKb() });
       }
       case 'case_name':
         if (!text || text.length > 40) return send(chatId, 'Название до 40 символов.', { reply_markup: cancelKb() });
@@ -733,7 +768,8 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       return send(chatId, 'Ссылка (https://…):', { reply_markup: cancelKb() });
     }
     if (data === 'adm:promo') { await startDialog(chatId, 'promo_code'); return send(chatId, 'Введи промокод (латиница и цифры):', { reply_markup: cancelKb() }); }
-    if (data === 'adm:promodep') { await startDialog(chatId, 'promo_code', { depWeek: true }); return send(chatId, 'Промокод только для тех, кто пополнял на этой неделе (пн–вс, Киев). Введи код (латиница и цифры):', { reply_markup: cancelKb() }); }
+    if (data === 'adm:promodep') { await startDialog(chatId, 'promo_dep'); return send(chatId, 'Минимальная сумма пополнения и период в часах через пробел, например: <code>20 168</code> (20 ★ за 7 дней):', { reply_markup: cancelKb() }); }
+
     if (data.startsWith('pk:')) {
       const st = dialogs.get(chatId);
       if (!st || st.step !== 'promo_kind') return;

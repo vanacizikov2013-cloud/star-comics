@@ -524,6 +524,10 @@ function redeemPromo(tgId, code) {
     if (p.used >= p.max_uses) throw new Error('Промокод закончился');
     if (db.prepare('SELECT 1 FROM promo_uses WHERE code = ? AND tg_id = ?').get(code, tgId)) throw new Error('Ты уже активировал этот код');
     if (p.needs_dep_week && !hasDepositThisWeek(tgId)) throw new Error('Этот код только для тех, кто пополнил баланс на этой неделе (пн–вс, Киев)');
+    if (p.dep_hours > 0) {
+      const sum = depositsSince(tgId, now() - p.dep_hours * 3600000);
+      if (sum < p.dep_min) throw new Error(`Нужно пополнить от ${p.dep_min} ★ за последние ${p.dep_hours} ч (у тебя ${Math.floor(sum)} ★)`);
+    }
     db.prepare('INSERT INTO promo_uses (code, tg_id) VALUES (?, ?)').run(code, tgId);
     db.prepare('UPDATE promos SET used = used + 1 WHERE code = ?').run(code);
     let msg;
@@ -559,9 +563,17 @@ function redeemPromo(tgId, code) {
     return msg;
   });
 }
-function createPromo({ code, kind, value, maxUses = 1, expiresAt = null, needsDepWeek = false }) {
-  db.prepare('INSERT INTO promos (code, kind, value, max_uses, expires_at, needs_dep_week) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(String(code).toUpperCase(), kind, String(value), maxUses, expiresAt, needsDepWeek ? 1 : 0);
+function createPromo({ code, kind, value, maxUses = 1, expiresAt = null, needsDepWeek = false, depMin = 0, depHours = 0 }) {
+  db.prepare('INSERT INTO promos (code, kind, value, max_uses, expires_at, needs_dep_week, dep_min, dep_hours) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(String(code).toUpperCase(), kind, String(value), maxUses, expiresAt, needsDepWeek ? 1 : 0, Math.floor(depMin), Math.floor(depHours));
+}
+try { db.exec('ALTER TABLE promos ADD COLUMN dep_min INTEGER NOT NULL DEFAULT 0'); } catch (e) { /* уже есть */ }
+try { db.exec('ALTER TABLE promos ADD COLUMN dep_hours INTEGER NOT NULL DEFAULT 0'); } catch (e) { /* уже есть */ }
+// сумма пополнений (ledger + выдачи топа/промо) с момента from
+function depositsSince(tgId, from) {
+  const a = db.prepare("SELECT COALESCE(SUM(delta), 0) AS s FROM ledger WHERE tg_id = ? AND reason LIKE 'deposit:%' AND delta > 0 AND created_at >= ?").get(tgId, from).s;
+  const b = db.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM deposit_grants WHERE tg_id = ? AND created_at >= ?').get(tgId, from).s;
+  return a + b;
 }
 
 try { db.exec('ALTER TABLE promos ADD COLUMN needs_dep_week INTEGER NOT NULL DEFAULT 0'); } catch (e) { /* колонка уже есть */ }
