@@ -88,6 +88,9 @@ function createBot({ token, adminId, webAppUrl, fetchImpl = fetch, log = console
       const j = await r.json();
       if (!j.ok) throw new Error(j.description);
       for (const st of j.result.stickers || []) if (st.custom_emoji_id && st.emoji) emojiMap[st.emoji] = st.custom_emoji_id;
+      // похожие символы из того же стикера пака (деньги, play): бот тоже их заменит
+      const ALIASES = { '💵': ['💰', '💸', '💲'], '💰': ['💵', '💸', '💲'], '💸': ['💵', '💰', '💲'], '▶️': ['▶'], '▶': ['▶️'] };
+      for (const k of Object.keys(emojiMap)) for (const a of ALIASES[k] || []) if (!emojiMap[a]) emojiMap[a] = emojiMap[k];
       const keys = Object.keys(emojiMap).sort((a, b) => b.length - a.length);
       emojiRe = keys.length ? new RegExp(keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null;
     } catch (e) { log.warn && log.warn('emoji pack: ' + e.message); }
